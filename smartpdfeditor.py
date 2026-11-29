@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.52"
+APP_VER = "1.0.53"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -1300,8 +1300,34 @@ def print_pages(hdc, doc, pages, title="스마트PDF Editor", output=None, progr
 SHORTCUT_NAME = "스마트PDF Editor.lnk"
 
 
-def expand_pdf_paths(paths):
-    """끌어다 놓은 경로 목록 → (PDF 파일 목록, 건너뛴 개수). 폴더는 그 안의 PDF를 이름순으로 넣음"""
+IMG_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".jfif")
+
+
+def image_to_pdf_bytes(path):
+    """그림 파일 → PDF 내용(bytes). 쪽 크기는 A4(그림 방향에 맞춰 가로/세로), 그림은 비율대로 꽉 채움.
+    여러 장짜리 TIFF·GIF는 한 장씩 한 쪽으로"""
+    src = fitz.open(path)
+    out = fitz.open()
+    try:
+        n = len(src)
+        for i in range(n):
+            w, h = src[i].rect.width, src[i].rect.height
+            pw, ph = (842, 595) if w > h else (595, 842)
+            page = out.new_page(width=pw, height=ph)
+            if n == 1:
+                page.insert_image(page.rect, filename=path, keep_proportion=True)
+            else:
+                page.insert_image(page.rect, pixmap=src[i].get_pixmap(), keep_proportion=True)
+        return out.tobytes(deflate=True)
+    finally:
+        src.close()
+        out.close()
+
+
+def expand_pdf_paths(paths, images=False):
+    """끌어다 놓은 경로 목록 → (PDF 파일 목록, 건너뛴 개수). 폴더는 그 안의 PDF를 이름순으로 넣음
+    images=True 면 그림 파일(jpg·png 등)도 받음"""
+    exts = (".pdf",) + (IMG_EXTS if images else ())
     out, skipped = [], 0
     for p in paths:
         if os.path.isdir(p):
@@ -1310,11 +1336,11 @@ def expand_pdf_paths(paths):
             except OSError:
                 skipped += 1
                 continue
-            sub = [os.path.join(p, n) for n in names if n.lower().endswith(".pdf") and os.path.isfile(os.path.join(p, n))]
+            sub = [os.path.join(p, n) for n in names if n.lower().endswith(exts) and os.path.isfile(os.path.join(p, n))]
             out.extend(sub)
             if not sub:
                 skipped += 1
-        elif p.lower().endswith(".pdf") and os.path.isfile(p):
+        elif p.lower().endswith(exts) and os.path.isfile(p):
             out.append(p)
         else:
             skipped += 1
@@ -7779,7 +7805,7 @@ class App:
 
         # ───────── 왼쪽: 파일 목록
         ttk.Label(left, text="합칠 파일 (위에서 아래 순서로 합쳐집니다)", font=("맑은 고딕", 9, "bold")).pack(anchor="w")
-        drop_v = tk.StringVar(value="📥 PDF 파일·폴더를 여기에 끌어다 놓으세요")
+        drop_v = tk.StringVar(value="📥 PDF·그림 파일·폴더를 여기에 끌어다 놓으세요")
         dz = tk.Label(left, textvariable=drop_v, bg="#eaf3ff", fg="#2b6cb0", relief="groove", bd=2,
                       font=("맑은 고딕", 10, "bold"), height=3, wraplength=360, justify="center")
         dz.pack(fill="x", pady=(2, 4))
@@ -7934,7 +7960,7 @@ class App:
                 head_v.set("")
                 tc.configure(scrollregion=(0, 0, 1, 1))
                 tc.create_text(max(60, tc.winfo_width() // 2), 120, fill="#667",
-                               text="왼쪽에서 [➕ 파일 추가]로 PDF를 넣고\n파일을 고르면 여기에 쪽 미리보기가 보입니다.", justify="center")
+                               text="왼쪽에서 [➕ 파일 추가]로 PDF·그림을 넣고\n파일을 고르면 여기에 쪽 미리보기가 보입니다.", justify="center")
                 return
             pgs = ents[i]["pages"]
             mode = st.get("mode", 0)
@@ -7994,7 +8020,7 @@ class App:
             spec_sync()
             relayout(keep=(select is not None and select == shown["i"]))
             tp = sum(len(e["pages"]) for e in ents)
-            sum_v.set(f"파일 {len(ents)}개 · 합친 뒤 총 {tp}쪽" if ents else "왼쪽 위 [➕ 파일 추가]로 합칠 PDF를 넣어주세요.")
+            sum_v.set(f"파일 {len(ents)}개 · 합친 뒤 총 {tp}쪽" if ents else "왼쪽 위 [➕ 파일 추가]로 합칠 PDF·그림을 넣어주세요.")
 
         def spec_sync():
             i = cur()
@@ -8030,6 +8056,16 @@ class App:
             try:
                 last = None
                 for p in ps:
+                    if p.lower().endswith(IMG_EXTS):                            # 그림 파일 → 한 쪽짜리 PDF로 바꿔서 넣음
+                        try:
+                            data = image_to_pdf_bytes(p)
+                            k = add_entry(os.path.basename(p), None, data, fitz.open("pdf", data))
+                        except Exception as ex:
+                            messagebox.showwarning(APP, f"{os.path.basename(p)}\n\n그림을 열 수 없습니다:\n{ex}", parent=dlg)
+                            continue
+                        if k is not None:
+                            last = k
+                        continue
                     try:
                         d, pw_ = open_pdf_ask(p, os.path.basename(p), dlg)      # 암호가 걸려 있으면 입력창
                     except Exception as ex:
@@ -8048,8 +8084,9 @@ class App:
 
         def add_files():
             init = os.path.dirname(self.path) if self.path else ""
-            ps = filedialog.askopenfilenames(parent=dlg, title="합칠 PDF 고르기 (여러 개 선택 가능)",
-                                             filetypes=[("PDF", "*.pdf"), ("모든 파일", "*.*")],
+            ps = filedialog.askopenfilenames(parent=dlg, title="합칠 PDF·그림 고르기 (여러 개 선택 가능)",
+                                             filetypes=[("PDF·그림", "*.pdf *.jpg *.jpeg *.png *.bmp *.gif *.tif *.tiff *.webp"),
+                                                        ("PDF", "*.pdf"), ("모든 파일", "*.*")],
                                              initialdir=init if init and os.path.isdir(init) else None)
             add_paths(ps)
 
@@ -8057,11 +8094,11 @@ class App:
             """탐색기에서 파일·폴더를 끌어다 놓음 → 목록 맨 아래에 추가"""
             if not dlg.winfo_exists() or busy["v"]:
                 return
-            pdfs, skipped = expand_pdf_paths(paths)
+            pdfs, skipped = expand_pdf_paths(paths, images=True)
             if pdfs:
                 add_paths(pdfs)
             if skipped:
-                messagebox.showinfo(APP, f"PDF가 아닌 파일(또는 PDF가 없는 폴더) {skipped}개는 건너뛰었습니다.", parent=dlg)
+                messagebox.showinfo(APP, f"PDF·그림이 아닌 파일(또는 해당 파일이 없는 폴더) {skipped}개는 건너뛰었습니다.", parent=dlg)
                 regrab()
 
         def add_open_doc(t):
@@ -8452,7 +8489,7 @@ class App:
                 dlg.after(150, hook_drop)
                 return
             if enable_file_drop(dlg, on_drop):
-                drop_v.set("📥 탐색기에서 PDF 파일·폴더를\n이 창에 끌어다 놓으면 목록에 추가됩니다")
+                drop_v.set("📥 탐색기에서 PDF·그림 파일·폴더를\n이 창에 끌어다 놓으면 목록에 추가됩니다")
         dlg.after(200, hook_drop)
         try:                                        # 환경설정의 테마·미리보기 배경색을 병합 창에도 적용
             tbg = self.tcolor("bg")

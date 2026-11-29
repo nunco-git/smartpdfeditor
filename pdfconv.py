@@ -853,8 +853,6 @@ def _join_page_tables(res, notes=None):
                 k = bl.index(t0)
                 pg["blocks"] = [b for j, b in enumerate(bl) if j > k]
                 pg["joined"] = True
-                if notes is not None:
-                    notes.append(f"{pi}~{pi + 1}쪽에 걸친 표를 하나로 합쳤습니다")
                 after = [b for b in tbls[1:]]
                 prev = (last, pi) if not after else None
                 if after:
