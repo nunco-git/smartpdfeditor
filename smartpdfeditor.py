@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.53"
+APP_VER = "1.0.54"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -1002,6 +1002,7 @@ class MenuBar(ttk.Frame):
 
 class Popup(tk.Toplevel):
     """모든 대화상자: 누른 메뉴·버튼(마우스) 가까이에 뜸"""
+    app = None                                # 주 프로그램 (테마 색을 따라가기 위해)
 
     def __init__(self, master=None, **kw):
         super().__init__(master, **kw)
@@ -1016,6 +1017,11 @@ class Popup(tk.Toplevel):
     def _place(self):
         if not self.winfo_exists():
             return
+        try:                                  # 주 프로그램의 테마 색을 그대로 따라감
+            if Popup.app is not None:
+                Popup.app.popup_theme(self)
+        except Exception:
+            pass
         self.update_idletasks()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
         size = getattr(self, "size_hint", None)       # 크기를 정해 둔 창 (사용방법 등)
@@ -3081,6 +3087,7 @@ class App:
         self.panning = False
         self._wheel_t = 0
         self.theme = dict(THEME_DEFAULT, **(pr.get("theme") or {}))
+        Popup.app = self
         self.themed_labels = []  # 테마 색을 따라야 하는 tk 라벨들
         self._wall_src = None    # 배경 그림 원본
         self._wall_key = None
@@ -4973,6 +4980,14 @@ class App:
 
     def preset(self):
         return THEMES.get(self.theme.get("preset"), THEMES["clip"])
+
+    def popup_theme(self, win):
+        """대화상자(팝업)에 주 프로그램 테마 색 적용"""
+        bg = self.tcolor("bg")
+        if not bg:
+            return
+        win.configure(bg=bg)
+        self.assign_top_styles(win)
 
     def assign_top_styles(self, w):
         """도구줄 위젯에 Top.* 스타일을 붙임 (테마 색은 도구줄에만)"""
