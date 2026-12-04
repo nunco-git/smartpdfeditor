@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.62"
+APP_VER = "1.0.63"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -6953,8 +6953,10 @@ class App:
         cnt_v = tk.StringVar()
         ttk.Label(op, textvariable=cnt_v, foreground="#c0392b").pack(side="right")
         lv_v = tk.IntVar(value=9)
+        sch_v = tk.StringVar()
         lvf = ttk.Frame(top)
         lvf.pack(fill="x", pady=(6, 0))
+        ttk.Label(top, textvariable=sch_v, foreground="#2b6cb0", wraplength=840).pack(anchor="w", pady=(2, 0))
         if toc:
             ttk.Button(op, text="제목 글자로 찾기", command=lambda: (dlg.destroy(), self.auto_bookmark_dialog(False))).pack(side="right", padx=8)
         mid = ttk.Frame(dlg, padding=10)
@@ -7005,6 +7007,19 @@ class App:
                 ttk.Radiobutton(lvf, text=f"{lv}단계까지 ({acc}개)", variable=lv_v, value=lv,
                                 command=lambda: count()).pack(side="left", padx=6)
             cnt_v.set(f"넣을 북마크 {sum(c for l_, c in per.items() if l_ <= lv_v.get())}개")
+            kc = {}
+            for h in heads:
+                if h["on"] and h.get("kind"):
+                    d_ = kc.setdefault(h["level"], {})
+                    d_[h["kind"]] = d_.get(h["kind"], 0) + 1
+            parts = []
+            for lv in range(1, mx + 1):
+                d_ = kc.get(lv)
+                if d_:
+                    parts.append(f"{lv}단계 " + "·".join(f"{k}({c})" for k, c in sorted(d_.items(), key=lambda z: -z[1])[:2]))
+                elif per.get(lv):
+                    parts.append(f"{lv}단계 번호 없는 제목({per[lv]})")
+            sch_v.set("찾은 번호 체계:  " + "  ›  ".join(parts) if parts else "")
 
         def fill():
             tv.delete(*tv.get_children())

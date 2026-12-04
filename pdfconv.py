@@ -1597,6 +1597,11 @@ def detect_headings(lines, body, npages, use_bold=True, use_number=True, max_lev
         elif re.match(r"^\s*제\s*\d+\s*[편장]", L["text"]):
             lv = 1
         out.append({"p": L["p"], "y": max(0.0, min(1.0, L["y"])), "text": L["text"], "level": min(lv, max_levels), "size": L["size"]})
+    # 번호 체계(제N장 / Ⅰ. / 1. / 1.1 / 가. …)를 파악해 단계를 정함
+    lv2, kn2, _sch = infer_levels([h["text"] for h in out], [h["level"] for h in out], max_levels)
+    for h, l_, k_ in zip(out, lv2, kn2):
+        h["level"] = min(l_, max_levels)
+        h["kind"] = k_
     # 첫 제목은 1단계로 시작해야 하고, 단계가 두 칸 이상 건너뛰지 않게
     prev = 0
     for h in out:
@@ -1615,19 +1620,62 @@ def _norm_t(s):
     return re.sub(r"[^0-9A-Za-z가-힣]", "", s).lower()
 
 
-def _toc_level_by_number(t):
-    """번호 모양으로 단계 추정 (없으면 None)"""
-    if re.match(r"^(제\s*\d+\s*[편부]|part\s*\d+\b|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ])", t, re.I):
-        return 1
-    if re.match(r"^\d+\.\d+\.\d+", t):
-        return 3
-    if re.match(r"^(제\s*\d+\s*절|\d+\.\d+)", t):
-        return 2
-    if re.match(r"^(제\s*\d+\s*장|chapter\s*\d+|\d+\s*\.(?!\d)|\d+\s+\S|[IVX]+\.\s)", t, re.I):
-        return 1
-    if re.match(r"^(([가-하]|[a-z])[.)]\s*\S|\d+\)\s*\S|\(\d+\))", t):
-        return 3
+# 번호 매기는 방식(체계) — 위쪽(큰 제목)부터의 일반적인 순서
+_KINDS = [
+    ("pyeon", "제N편", r"^(제\s*\d+\s*[편부]|part\s*\d+\b)"),
+    ("jang", "제N장", r"^(제\s*\d+\s*장|chapter\s*\d+\b)"),
+    ("roman", "로마자(Ⅰ.)", r"^([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]|[IVX]{1,5}[.)]\s)"),
+    ("jeol", "제N절", r"^제\s*\d+\s*절"),
+    ("a3", "1.1.1", r"^\d+\.\d+\.\d+"),
+    ("a2", "1.1", r"^\d+\.\d+(?!\.?\d)"),
+    ("a1", "1.", r"^\d+\s*[.](?!\d)"),
+    ("hangul", "가.", r"^[가-하][.)]\s*\S"),
+    ("paren", "1)", r"^\d+\)\s*\S"),
+    ("paren2", "(1)", r"^\(\d+\)"),
+    ("hparen", "(가)", r"^\([가-하]\)"),
+    ("circled", "①", r"^[①-⑳]"),
+    ("alpha", "A.", r"^[A-Za-z][.)]\s+\S"),
+]
+_KIND_RE = [(k, lab, re.compile(p, re.I)) for k, lab, p in _KINDS]
+_KIND_ORDER = {k: i for i, (k, _, _) in enumerate(_KINDS)}
+_KIND_ORDER["a3"], _KIND_ORDER["a2"], _KIND_ORDER["a1"] = 6, 5, 4          # 1. > 1.1 > 1.1.1 순서
+_KIND_LABEL = {k: lab for k, lab, _ in _KINDS}
+
+
+def numbering_kind(t):
+    """제목 앞의 번호 모양 → 종류 키 (없으면 None)"""
+    t = (t or "").strip()
+    for k, lab, rx in _KIND_RE:
+        if rx.match(t):
+            return k
     return None
+
+
+def infer_levels(texts, fallback, max_level=5):
+    """제목 목록 전체의 번호 체계를 보고 단계를 정함.
+    반환: (단계 목록, 종류 이름 목록, 체계 설명 [(단계, 이름, 개수)...]) — 번호 체계가 뚜렷하지 않으면 fallback 그대로"""
+    kinds = [numbering_kind(t) for t in texts]
+    cnt = {}
+    for k in kinds:
+        if k:
+            cnt[k] = cnt.get(k, 0) + 1
+    names = [_KIND_LABEL.get(k, "") if k else "" for k in kinds]
+    if not cnt or sum(cnt.values()) < len(texts) * 0.4:
+        return list(fallback), names, []
+    present = [k for k in cnt if cnt[k] >= 2] or list(cnt)
+    present.sort(key=lambda k: _KIND_ORDER[k])
+    present = present[:max_level]
+    lvl = {k: i + 1 for i, k in enumerate(present)}
+    out = []
+    for k, fb in zip(kinds, fallback):
+        if k in lvl:
+            out.append(lvl[k])
+        elif k:                                                             # 드물게 나온 종류 → 순서상 가까운 단계
+            nxt = [lvl[p] for p in present if _KIND_ORDER[p] >= _KIND_ORDER[k]]
+            out.append(nxt[0] if nxt else len(present))
+        else:
+            out.append(max(1, min(fb, len(present))))
+    return out, names, [(lvl[k], _KIND_LABEL[k], cnt[k]) for k in present]
 
 
 _TOC_LINE = re.compile(r"^.+?(?:" + _LEADER + r"{2,}|(?:" + _LEADER + r"\s){2,}" + _LEADER + r"?)\s*\d{1,4}\s*$")
@@ -1696,12 +1744,10 @@ def _parse_toc_run(doc, pages):
         return []
     xs = sorted({round(a[2] / 0.012) for a in raw})
     rank = {v: i + 1 for i, v in enumerate(xs[:5])}
-    nums = [_toc_level_by_number(a[0]) for a in raw]
-    use_num = sum(1 for v in nums if v) >= len(raw) * 0.6
-    ent = []
-    for a, lv in zip(raw, nums):
-        level = lv if (use_num and lv) else rank.get(round(a[2] / 0.012), 5)
-        ent.append({"text": re.sub(r"\s+", " ", a[0]).strip(), "level": max(1, min(5, level)), "printed": a[1]})
+    fb = [rank.get(round(a_[2] / 0.012), 5) for a_ in raw]
+    texts = [re.sub(r"\s+", " ", a_[0]).strip() for a_ in raw]
+    lv, kn, _sch = infer_levels(texts, fb)
+    ent = [{"text": t, "level": max(1, min(5, l_)), "printed": a_[1], "kind": k_} for t, l_, a_, k_ in zip(texts, lv, raw, kn)]
     mn = min(e["level"] for e in ent)
     for e in ent:
         e["level"] -= mn - 1
@@ -1791,7 +1837,7 @@ def scan_toc(src_bytes, progress=None, scan_all=True):
                     except Exception:
                         y = 0.0
                 if 0 <= p < n:
-                    heads.append({"p": p, "y": y, "text": e["text"], "level": e["level"], "printed": e["printed"], "matched": bool(hit)})
+                    heads.append({"p": p, "y": y, "text": e["text"], "level": e["level"], "printed": e["printed"], "kind": e.get("kind", ""), "matched": bool(hit)})
             if len(heads) < 3:
                 continue
             label = ""
