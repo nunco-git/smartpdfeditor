@@ -1523,7 +1523,7 @@ def collect_lines(src_bytes, progress=None):
         doc.close()
 
 
-def detect_headings(lines, body, npages, use_bold=True, use_number=True, max_levels=3, min_ratio=1.12):
+def detect_headings(lines, body, npages, use_bold=True, use_number=True, max_levels=3, min_ratio=1.12, min_step=1):
     """collect_lines 결과에서 제목 줄을 골라 단계(1~max_levels)를 매김. 반환: [{"p","y","text","level"}]"""
     if not lines:
         return []
@@ -1533,6 +1533,17 @@ def detect_headings(lines, body, npages, use_bold=True, use_number=True, max_lev
         k = re.sub(r"\d+", "#", L["text"])
         cnt.setdefault(k, set()).add(L["p"])
     rep = {k for k, v in cnt.items() if npages >= 4 and len(v) >= max(3, npages * 0.3)}
+    # 본문보다 큰 글자 크기를 1pt 이내는 한 묶음으로 보고 가까운 순서대로 1,2,3… 단계로 매김
+    up = sorted({round(L["size"] * 2) / 2 for L in lines if L["size"] >= body * 1.05 and len(L["text"]) >= 2})
+    grp = []
+    for z in up:
+        if grp and z - grp[-1][-1] <= 1.0:
+            grp[-1].append(z)
+        else:
+            grp.append([z])
+    step_of = {z: i + 1 for i, g in enumerate(grp) for z in g}
+    if min_step > 1 and len(grp) < min_step:
+        min_step = max(1, len(grp))                                       # 큰 글자 종류가 모자라면 있는 만큼만
     cand = []
     for L in lines:
         t = L["text"]
@@ -1546,6 +1557,11 @@ def detect_headings(lines, body, npages, use_bold=True, use_number=True, max_lev
             continue
         big = L["size"] >= body * min_ratio
         num = bool(_NUM_PAT.match(t))
+        if min_step > 1:
+            if step_of.get(round(L["size"] * 2) / 2, 0) < min_step:
+                continue
+            cand.append(dict(L, num=num, big=True))
+            continue
         ok = big or (use_bold and L["bold"] and len(t) <= 60 and L["size"] >= body * 0.98) \
             or (use_number and num and L["bold"])
         if not ok:

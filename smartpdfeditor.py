@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.61"
+APP_VER = "1.0.62"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -6905,6 +6905,7 @@ class App:
         heads = []
         o_bold, o_num = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
         o_lv = tk.IntVar(value=4)
+        o_st = tk.IntVar(value=2)
         top = ttk.Frame(dlg, padding=(10, 8, 10, 0))
         top.pack(fill="x")
         o_off = tk.IntVar(value=0)
@@ -6944,6 +6945,11 @@ class App:
             sp = ttk.Spinbox(op, from_=1, to=5, width=3, textvariable=o_lv, command=lambda: redo())
             sp.pack(side="left")
             sp.bind("<Return>", lambda e: redo())
+            ttk.Label(op, text="  본문보다").pack(side="left")
+            sp2 = ttk.Spinbox(op, from_=1, to=5, width=3, textvariable=o_st, command=lambda: redo())
+            sp2.pack(side="left", padx=3)
+            sp2.bind("<Return>", lambda e: redo())
+            ttk.Label(op, text="단계 위 글자부터 (1이면 약간 큰 글자·굵은 글자도 포함)", foreground="#888").pack(side="left")
         cnt_v = tk.StringVar()
         ttk.Label(op, textvariable=cnt_v, foreground="#c0392b").pack(side="right")
         lv_v = tk.IntVar(value=9)
@@ -7007,6 +7013,12 @@ class App:
                 refresh_row(i)
             count()
 
+        def _stp():
+            try:
+                return max(1, int(o_st.get()))
+            except (tk.TclError, ValueError):
+                return 2
+
         def redo():
             if toc:
                 try:
@@ -7043,7 +7055,7 @@ class App:
                 lv = max(1, min(5, int(o_lv.get())))
             except (tk.TclError, ValueError):
                 lv = 4
-            heads[:] = [dict(h, on=True) for h in pdfconv.detect_headings(lines, body, n, o_bold.get(), o_num.get(), lv)]
+            heads[:] = [dict(h, on=True) for h in pdfconv.detect_headings(lines, body, n, o_bold.get(), o_num.get(), lv, min_step=_stp())]
             fill()
             if not heads:
                 cnt_v.set("찾은 제목이 없습니다 — [굵은 글자도 제목으로]를 켜 보세요")
