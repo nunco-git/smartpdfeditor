@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.56"
+APP_VER = "1.0.57"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3509,6 +3509,7 @@ class App:
                        image=self.menu_icon("star"), compound="left")
         bm.add_command(label="북마크 추가", accelerator="Ctrl+B", command=self.add_bookmark_now,
                        image=self.menu_icon("bookmark"), compound="left")
+        bm.add_command(label="자동 목차 만들기 (목차 쪽 찾아서)...", command=lambda: self.auto_bookmark_dialog(True))
         bm.add_command(label="자동 북마크 만들기 (제목·소제목 찾기)...", command=self.auto_bookmark_dialog)
         bm.add_separator()
         bm.add_command(label="즐겨찾기 보기", command=lambda: self.show_side(self.fav_panel))
@@ -6853,8 +6854,9 @@ class App:
         fill()
         dlg.grab_set()
 
-    def auto_bookmark_dialog(self):
-        """각 쪽의 제목·소제목을 글자 크기·굵기·번호로 찾아 목차(북마크)를 자동으로 만듦"""
+    def auto_bookmark_dialog(self, from_toc=False):
+        """각 쪽의 제목·소제목을 글자 크기·굵기·번호로 찾아 목차(북마크)를 자동으로 만듦.
+        from_toc 이면 PDF 안의 '목차 쪽'(점선·쪽 번호가 있는 줄)을 찾아 그 목차대로 만듦"""
         if not self.doc:
             messagebox.showinfo(APP, "먼저 PDF를 열어주세요.")
             return
@@ -6868,16 +6870,22 @@ class App:
             elif err:
                 messagebox.showerror(APP, f"제목 찾기 실패:\n{err}")
             else:
-                self._auto_bm_window(res[0], res[1], res[2])
-        self._run_job("제목 찾는 중", lambda pr: pdfconv.collect_lines(data, pr), done)
+                self._auto_bm_window(res[0], res[1], res[2], from_toc)
+        self._run_job("목차 찾는 중" if from_toc else "제목 찾는 중", lambda pr: pdfconv.collect_lines(data, pr), done)
 
-    def _auto_bm_window(self, lines, body, n):
+    def _auto_bm_window(self, lines, body, n, from_toc=False):
         import pdfconv
+        toc = None
+        if from_toc and lines:
+            toc = pdfconv.find_toc(lines, n)
+            if not toc:
+                if not messagebox.askyesno(APP, "목차 쪽을 찾지 못했습니다.\n(제목 뒤에 점선(.....)과 쪽 번호가 있는 목차 쪽이 앞부분에 있어야 합니다.)\n\n대신 글자 크기·굵기로 제목을 찾아 만들까요?"):
+                    return
         if not lines:
             messagebox.showinfo(APP, "글자를 찾지 못했습니다. (스캔 이미지 PDF는 먼저 [스캔본 글자 인식]을 해 주세요.)")
             return
         dlg = Popup(self.root)
-        dlg.title("자동 북마크 만들기")
+        dlg.title("자동 목차 만들기 (목차 쪽 기준)" if toc else "자동 북마크 만들기")
         dlg.transient(self.root)
         dlg.minsize(760, 520)
         dlg.size_hint = (900, 680)
@@ -6886,16 +6894,29 @@ class App:
         o_lv = tk.IntVar(value=3)
         top = ttk.Frame(dlg, padding=(10, 8, 10, 0))
         top.pack(fill="x")
-        ttk.Label(top, text=f"본문 글자 크기 약 {body:.1f}pt 보다 큰 글자·굵은 글자·번호(1. / 1.1 / 가. 등)로 제목을 찾았습니다.",
-                  foreground="#555").pack(anchor="w")
+        o_off = tk.IntVar(value=toc["off"] if toc else 0)
         op = ttk.Frame(top)
-        op.pack(fill="x", pady=(4, 0))
-        ttk.Checkbutton(op, text="굵은 글자도 제목으로", variable=o_bold, command=lambda: redo()).pack(side="left")
-        ttk.Checkbutton(op, text="번호로 시작하는 굵은 줄도 포함", variable=o_num, command=lambda: redo()).pack(side="left", padx=10)
-        ttk.Label(op, text="최대 단계").pack(side="left", padx=(10, 3))
-        sp = ttk.Spinbox(op, from_=1, to=5, width=3, textvariable=o_lv, command=lambda: redo())
-        sp.pack(side="left")
-        sp.bind("<Return>", lambda e: redo())
+        if toc:
+            tp = toc["pages"]
+            ttk.Label(top, text=f"{tp[0] + 1}~{tp[-1] + 1}쪽의 목차에서 {len(toc['entries'])}개 항목을 읽었습니다. "
+                      "목차에 적힌 쪽 번호와 실제 PDF 쪽이 다르면 아래 '쪽 보정'을 바꾸세요.",
+                      foreground="#555", wraplength=820).pack(anchor="w")
+            op.pack(fill="x", pady=(4, 0))
+            ttk.Label(op, text="쪽 보정 (PDF 쪽 = 목차 쪽 번호 +").pack(side="left")
+            sp = ttk.Spinbox(op, from_=-200, to=200, width=5, textvariable=o_off, command=lambda: redo())
+            sp.pack(side="left", padx=3)
+            sp.bind("<Return>", lambda e: redo())
+            ttk.Label(op, text=")").pack(side="left")
+        else:
+            ttk.Label(top, text=f"본문 글자 크기 약 {body:.1f}pt 보다 큰 글자·굵은 글자·번호(1. / 1.1 / 가. 등)로 제목을 찾았습니다.",
+                      foreground="#555").pack(anchor="w")
+            op.pack(fill="x", pady=(4, 0))
+            ttk.Checkbutton(op, text="굵은 글자도 제목으로", variable=o_bold, command=lambda: redo()).pack(side="left")
+            ttk.Checkbutton(op, text="번호로 시작하는 굵은 줄도 포함", variable=o_num, command=lambda: redo()).pack(side="left", padx=10)
+            ttk.Label(op, text="최대 단계").pack(side="left", padx=(10, 3))
+            sp = ttk.Spinbox(op, from_=1, to=5, width=3, textvariable=o_lv, command=lambda: redo())
+            sp.pack(side="left")
+            sp.bind("<Return>", lambda e: redo())
         cnt_v = tk.StringVar()
         ttk.Label(op, textvariable=cnt_v, foreground="#c0392b").pack(side="right")
         mid = ttk.Frame(dlg, padding=10)
@@ -6940,6 +6961,22 @@ class App:
             count()
 
         def redo():
+            if toc:
+                try:
+                    off = int(o_off.get())
+                except (tk.TclError, ValueError):
+                    off = toc["off"]
+                hs = []
+                for h in toc["heads"]:
+                    p = h["p"]
+                    if off != toc["off"]:
+                        p = h["printed"] + off
+                        h = dict(h, y=0.0)
+                    if 0 <= p < n:
+                        hs.append(dict(h, p=p, on=True))
+                heads[:] = hs
+                fill()
+                return
             try:
                 lv = max(1, min(5, int(o_lv.get())))
             except (tk.TclError, ValueError):

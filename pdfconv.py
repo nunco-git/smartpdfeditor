@@ -1587,3 +1587,154 @@ def detect_headings(lines, body, npages, use_bold=True, use_number=True, max_lev
         h["level"] = min(h["level"], prev + 1)
         prev = h["level"]
     return out
+
+
+# ───────────── 목차 쪽에서 목차 만들기 ─────────────
+_LEADER = "[.·‥…ㆍ∙⋯•]"
+_TOC_STRICT = re.compile(r"^(?P<t>.+?)\s*(?:" + _LEADER + r"{2,}|(?:" + _LEADER + r"\s){2,}" + _LEADER + r"?|\s*\t\s*)\s*(?P<n>\d{1,4})\s*$")
+_TOC_LOOSE = re.compile(r"^(?P<t>\S.*?\S)\s+(?P<n>\d{1,4})$")
+
+
+def _norm_t(s):
+    return re.sub(r"[^0-9A-Za-z가-힣]", "", s).lower()
+
+
+def _toc_level_by_number(t):
+    """번호 모양으로 단계 추정 (없으면 None)"""
+    if re.match(r"^(제\s*\d+\s*[편부]|part\s*\d+\b|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ])", t, re.I):
+        return 1
+    if re.match(r"^\d+\.\d+\.\d+", t):
+        return 3
+    if re.match(r"^(제\s*\d+\s*절|\d+\.\d+)", t):
+        return 2
+    if re.match(r"^(제\s*\d+\s*장|chapter\s*\d+|\d+\s*\.(?!\d)|\d+\s+\S|[IVX]+\.\s)", t, re.I):
+        return 1
+    if re.match(r"^(([가-하]|[a-z])[.)]\s*\S|\d+\)\s*\S|\(\d+\))", t):
+        return 3
+    return None
+
+
+def find_toc(lines, npages, scan=40):
+    """collect_lines 결과에서 '목차 쪽'을 찾아 항목을 뽑음.
+    반환 None 또는 {"pages":[쪽(0부터)...], "entries":[{"text","level","printed","x"}], "off":int, "heads":[{"p","y","text","level","printed"}]}
+    p = printed + off (0부터) 로 계산한 PDF 쪽 번호."""
+    if not lines:
+        return None
+    bypage = {}
+    for L in lines:
+        bypage.setdefault(L["p"], []).append(L)
+
+    def rows_of(pi):
+        """같은 높이의 조각을 한 줄로 합침"""
+        ls = sorted(bypage.get(pi, []), key=lambda a: (a["y"], a["x"]))
+        rows = []
+        for L in ls:
+            if rows and abs(L["y"] - rows[-1][0]["y"]) < 0.006:
+                rows[-1].append(L)
+            else:
+                rows.append([L])
+        out = []
+        for r in rows:
+            r.sort(key=lambda a: a["x"])
+            s = r[0]["text"]
+            for a in r[1:]:
+                s += (" \t " if re.fullmatch(r"\d{1,4}", a["text"]) else " ") + a["text"]
+            out.append((s.strip(), r[0]["x"], r[0]["y"]))
+        return out
+
+    info = {}
+    for pi in range(min(npages, scan)):
+        rows = rows_of(pi)
+        strict = []
+        for s, x, y in rows:
+            m = _TOC_STRICT.match(s)
+            if m and len(_norm_t(m.group("t"))) >= 1:
+                strict.append((m.group("t").strip(" .·‥…ㆍ∙⋯•"), int(m.group("n")), x, y))
+        loose = []
+        if len(strict) >= 4:
+            got = {(a[2], a[3]) for a in strict}
+            for s, x, y in rows:
+                if (x, y) in got:
+                    continue
+                m = _TOC_LOOSE.match(s)
+                if m and 2 <= len(_norm_t(m.group("t"))) and not re.fullmatch(r"[\d\s.]+", m.group("t")):
+                    loose.append((m.group("t").strip(), int(m.group("n")), x, y))
+        info[pi] = sorted(strict + loose, key=lambda a: a[3]) if len(strict) >= 4 else []
+    ok = [pi for pi in sorted(info) if len(info[pi]) >= 4]
+    if not ok:
+        return None
+    # 연속(사이 1쪽까지 허용)한 묶음 중 항목이 가장 많은 것
+    runs, cur = [], [ok[0]]
+    for pi in ok[1:]:
+        if pi - cur[-1] <= 2:
+            cur.append(pi)
+        else:
+            runs.append(cur)
+            cur = [pi]
+    runs.append(cur)
+    run = max(runs, key=lambda r: (sum(len(info[p]) for p in r), -r[0]))
+    pages = list(range(run[0], run[-1] + 1))
+    raw = []
+    for pi in pages:
+        raw += [(t, n, x, y, pi) for t, n, x, y in info.get(pi, [])]
+    if len(raw) < 4:
+        return None
+    # 단계: 번호 모양 우선, 없으면 들여쓰기
+    xs = sorted({round(a[2] / 0.012) for a in raw})
+    rank = {v: i + 1 for i, v in enumerate(xs[:5])}
+    nums = [_toc_level_by_number(a[0]) for a in raw]
+    use_num = sum(1 for v in nums if v) >= len(raw) * 0.6
+    entries = []
+    for a, lv in zip(raw, nums):
+        level = (lv if (use_num and lv) else rank.get(round(a[2] / 0.012), 5))
+        entries.append({"text": re.sub(r"\s+", " ", a[0]).strip(), "level": max(1, min(5, level)), "printed": a[1], "x": a[2]})
+    # 가장 얕은 단계를 1로 맞춤
+    mn = min(e["level"] for e in entries)
+    for e in entries:
+        e["level"] -= mn - 1
+    # 쪽 번호 보정값(off) 찾기: 본문에서 같은 제목이 나오는 쪽과 인쇄된 쪽 번호의 차이를 투표
+    body = {}
+    for pi in range(npages):
+        if pi in pages:
+            continue
+        body[pi] = [(_norm_t(L["text"]), L["y"]) for L in bypage.get(pi, []) if 2 <= len(L["text"]) <= 120]
+
+    def find_on(pi, key):
+        for nt, y in body.get(pi, []):
+            if nt and (nt.startswith(key) or (len(nt) >= 4 and key.startswith(nt))):
+                return y
+        return None
+
+    votes = {}
+    for e in entries:
+        key = _norm_t(e["text"])[:14]
+        if len(key) < 3:
+            continue
+        for pi in body:
+            if pi <= pages[-1]:
+                continue
+            if find_on(pi, key) is not None:
+                off = pi - e["printed"]
+                votes[off] = votes.get(off, 0) + 1
+                break                                       # 첫 등장만 (본문 앞쪽 다른 언급 방지)
+    off = max(votes, key=lambda k: (votes[k], -abs(k))) if votes else (pages[-1] + 1) - entries[0]["printed"]
+    heads = []
+    for e in entries:
+        p = e["printed"] + off
+        y = 0.0
+        key = _norm_t(e["text"])[:14]
+        best = None
+        for d in (0, 1, -1, 2, -2, 3, -3):
+            q = p + d
+            if q in body and len(key) >= 3:
+                yy = find_on(q, key)
+                if yy is not None:
+                    best = (q, yy)
+                    break
+        if best:
+            p, y = best
+        if 0 <= p < npages:
+            heads.append({"p": p, "y": y, "text": e["text"], "level": e["level"], "printed": e["printed"], "matched": bool(best)})
+    if len(heads) < 3:
+        return None
+    return {"pages": pages, "entries": entries, "off": off, "heads": heads}
