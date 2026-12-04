@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.58"
+APP_VER = "1.0.59"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3509,8 +3509,7 @@ class App:
                        image=self.menu_icon("star"), compound="left")
         bm.add_command(label="북마크 추가", accelerator="Ctrl+B", command=self.add_bookmark_now,
                        image=self.menu_icon("bookmark"), compound="left")
-        bm.add_command(label="자동 목차 만들기 (목차 쪽 찾아서)...", command=lambda: self.auto_bookmark_dialog(True))
-        bm.add_command(label="자동 북마크 만들기 (제목·소제목 찾기)...", command=self.auto_bookmark_dialog)
+        bm.add_command(label="자동 북마크 만들기 (목차 쪽·제목 찾기)...", command=lambda: self.auto_bookmark_dialog(True))
         bm.add_separator()
         bm.add_command(label="즐겨찾기 보기", command=lambda: self.show_side(self.fav_panel))
         bm.add_command(label="북마크 보기", command=lambda: self.show_side(self.bm_panel))
@@ -6891,8 +6890,7 @@ class App:
         if from_toc:
             runs = (scan or {}).get("runs") or []
             if not runs:
-                if not messagebox.askyesno(APP, "목차 쪽을 찾지 못했습니다.\n(제목 뒤에 점선(.....)과 쪽 번호가 있는 목차 쪽이 있어야 합니다.)\n\n대신 글자 크기·굵기로 제목을 찾아 만들까요?"):
-                    return
+                self.status.set("목차 쪽이 없어 글자 크기·굵기로 제목을 찾습니다.")
                 self.auto_bookmark_dialog(False)
                 return
             toc = {"runs": runs}
@@ -6900,7 +6898,7 @@ class App:
             messagebox.showinfo(APP, "글자를 찾지 못했습니다. (스캔 이미지 PDF는 먼저 [스캔본 글자 인식]을 해 주세요.)")
             return
         dlg = Popup(self.root)
-        dlg.title("자동 목차 만들기 (목차 쪽 기준)" if toc else "자동 북마크 만들기")
+        dlg.title("자동 북마크 만들기 (목차 쪽 기준)" if toc else "자동 북마크 만들기 (제목 글자 기준)")
         dlg.transient(self.root)
         dlg.minsize(760, 520)
         dlg.size_hint = (900, 680)
@@ -6945,6 +6943,11 @@ class App:
             sp.bind("<Return>", lambda e: redo())
         cnt_v = tk.StringVar()
         ttk.Label(op, textvariable=cnt_v, foreground="#c0392b").pack(side="right")
+        lv_v = tk.IntVar(value=9)
+        lvf = ttk.Frame(top)
+        lvf.pack(fill="x", pady=(6, 0))
+        if toc:
+            ttk.Button(op, text="제목 글자로 찾기", command=lambda: (dlg.destroy(), self.auto_bookmark_dialog(False))).pack(side="right", padx=8)
         mid = ttk.Frame(dlg, padding=10)
         mid.pack(fill="both", expand=True)
         tv = ttk.Treeview(mid, columns=("on", "pg", "lv", "title"), show="headings", selectmode="extended")
@@ -6977,7 +6980,22 @@ class App:
                     tags=() if h["on"] else ("off",))
 
         def count():
-            cnt_v.set(f"북마크 {sum(1 for h in heads if h['on'])}개")
+            per = {}
+            for h in heads:
+                if h["on"]:
+                    per[h["level"]] = per.get(h["level"], 0) + 1
+            mx = max(per) if per else 1
+            if lv_v.get() > mx or lv_v.get() < 1:
+                lv_v.set(mx)
+            for w in lvf.winfo_children():
+                w.destroy()
+            ttk.Label(lvf, text="북마크 단계:").pack(side="left")
+            acc = 0
+            for lv in range(1, mx + 1):
+                acc += per.get(lv, 0)
+                ttk.Radiobutton(lvf, text=f"{lv}단계까지 ({acc}개)", variable=lv_v, value=lv,
+                                command=lambda: count()).pack(side="left", padx=6)
+            cnt_v.set(f"넣을 북마크 {sum(c for l_, c in per.items() if l_ <= lv_v.get())}개")
 
         def fill():
             tv.delete(*tv.get_children())
@@ -7062,7 +7080,7 @@ class App:
         def chosen():
             out, prev = [], 0
             for h in heads:
-                if h["on"]:
+                if h["on"] and h["level"] <= lv_v.get():
                     lv = min(h["level"], prev + 1)               # 단계가 두 칸 이상 건너뛰지 않게
                     out.append(dict(h, level=lv))
                     prev = lv
