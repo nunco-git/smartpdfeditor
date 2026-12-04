@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.57"
+APP_VER = "1.0.58"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -6861,27 +6861,42 @@ class App:
             messagebox.showinfo(APP, "먼저 PDF를 열어주세요.")
             return
         import pdfconv
-        data = self.doc.tobytes()
         npg = len(self.doc)
+        if from_toc and self.path and not self.dirty and os.path.isfile(self.path):
+            try:
+                with open(self.path, "rb") as f:
+                    data = f.read()                                # 고치지 않은 파일은 그대로 읽어 빠르게
+            except OSError:
+                data = self.doc.tobytes()
+        else:
+            data = self.doc.tobytes()
 
         def done(res, err):
             if err == "cancel":
                 self.status.set("취소했습니다.")
             elif err:
-                messagebox.showerror(APP, f"제목 찾기 실패:\n{err}")
+                messagebox.showerror(APP, f"{'목차' if from_toc else '제목'} 찾기 실패:\n{err}")
+            elif from_toc:
+                self._auto_bm_window(None, 0, npg, True, res)
             else:
-                self._auto_bm_window(res[0], res[1], res[2], from_toc)
-        self._run_job("목차 찾는 중" if from_toc else "제목 찾는 중", lambda pr: pdfconv.collect_lines(data, pr), done)
+                self._auto_bm_window(res[0], res[1], res[2])
+        if from_toc:
+            self._run_job("목차 찾는 중", lambda pr: pdfconv.scan_toc(data, pr), done)
+        else:
+            self._run_job("제목 찾는 중", lambda pr: pdfconv.collect_lines(data, pr), done)
 
-    def _auto_bm_window(self, lines, body, n, from_toc=False):
+    def _auto_bm_window(self, lines, body, n, from_toc=False, scan=None):
         import pdfconv
         toc = None
-        if from_toc and lines:
-            toc = pdfconv.find_toc(lines, n)
-            if not toc:
-                if not messagebox.askyesno(APP, "목차 쪽을 찾지 못했습니다.\n(제목 뒤에 점선(.....)과 쪽 번호가 있는 목차 쪽이 앞부분에 있어야 합니다.)\n\n대신 글자 크기·굵기로 제목을 찾아 만들까요?"):
+        if from_toc:
+            runs = (scan or {}).get("runs") or []
+            if not runs:
+                if not messagebox.askyesno(APP, "목차 쪽을 찾지 못했습니다.\n(제목 뒤에 점선(.....)과 쪽 번호가 있는 목차 쪽이 있어야 합니다.)\n\n대신 글자 크기·굵기로 제목을 찾아 만들까요?"):
                     return
-        if not lines:
+                self.auto_bookmark_dialog(False)
+                return
+            toc = {"runs": runs}
+        elif not lines:
             messagebox.showinfo(APP, "글자를 찾지 못했습니다. (스캔 이미지 PDF는 먼저 [스캔본 글자 인식]을 해 주세요.)")
             return
         dlg = Popup(self.root)
@@ -6894,19 +6909,30 @@ class App:
         o_lv = tk.IntVar(value=3)
         top = ttk.Frame(dlg, padding=(10, 8, 10, 0))
         top.pack(fill="x")
-        o_off = tk.IntVar(value=toc["off"] if toc else 0)
+        o_off = tk.IntVar(value=0)
         op = ttk.Frame(top)
         if toc:
-            tp = toc["pages"]
-            ttk.Label(top, text=f"{tp[0] + 1}~{tp[-1] + 1}쪽의 목차에서 {len(toc['entries'])}개 항목을 읽었습니다. "
-                      "목차에 적힌 쪽 번호와 실제 PDF 쪽이 다르면 아래 '쪽 보정'을 바꾸세요.",
+            runs = toc["runs"]
+            names = []
+            for k, r in enumerate(runs):
+                pg_ = r["pages"]
+                lab = (r["label"] + " · ") if r["label"] else ""
+                names.append(f"{k + 1}) {lab}{pg_[0] + 1}~{pg_[-1] + 1}쪽 목차 ({len(r['heads'])}개) 첫 항목: {r['heads'][0]['text'][:18]}")
+            if len(runs) > 1:
+                names.append("모두 (권별로 묶어서)")
+            ttk.Label(top, text=(f"목차 쪽 묶음을 {len(runs)}곳에서 찾았습니다. 아래에서 어느 목차를 쓸지 고르세요. (여러 권 묶음이면 [모두]를 고르세요)"
+                                 if len(runs) > 1 else f"{runs[0]['pages'][0] + 1}~{runs[0]['pages'][-1] + 1}쪽의 목차에서 {len(runs[0]['heads'])}개 항목을 읽었습니다."),
                       foreground="#555", wraplength=820).pack(anchor="w")
             op.pack(fill="x", pady=(4, 0))
-            ttk.Label(op, text="쪽 보정 (PDF 쪽 = 목차 쪽 번호 +").pack(side="left")
+            sel_v = tk.StringVar(value=names[-1] if len(runs) > 1 else names[0])
+            cb = ttk.Combobox(op, textvariable=sel_v, values=names, state="readonly", width=60)
+            cb.pack(side="left")
+            cb.bind("<<ComboboxSelected>>", lambda e: redo())
+            ttk.Label(op, text="  쪽 보정").pack(side="left")
             sp = ttk.Spinbox(op, from_=-200, to=200, width=5, textvariable=o_off, command=lambda: redo())
             sp.pack(side="left", padx=3)
             sp.bind("<Return>", lambda e: redo())
-            ttk.Label(op, text=")").pack(side="left")
+            ttk.Label(op, text="(자동 계산값에 더함)", foreground="#888").pack(side="left")
         else:
             ttk.Label(top, text=f"본문 글자 크기 약 {body:.1f}pt 보다 큰 글자·굵은 글자·번호(1. / 1.1 / 가. 등)로 제목을 찾았습니다.",
                       foreground="#555").pack(anchor="w")
@@ -6963,19 +6989,28 @@ class App:
         def redo():
             if toc:
                 try:
-                    off = int(o_off.get())
+                    dl = int(o_off.get())
                 except (tk.TclError, ValueError):
-                    off = toc["off"]
+                    dl = 0
+                runs = toc["runs"]
+                pick = cb.current()
+                use = [runs[pick]] if 0 <= pick < len(runs) else runs
+                multi = len(use) > 1
                 hs = []
-                for h in toc["heads"]:
-                    p = h["p"]
-                    if off != toc["off"]:
-                        p = h["printed"] + off
-                        h = dict(h, y=0.0)
-                    if 0 <= p < n:
-                        hs.append(dict(h, p=p, on=True))
+                for k, r in enumerate(use):
+                    part = []
+                    for h in r["heads"]:
+                        p = h["p"] + dl
+                        if 0 <= p < n:
+                            part.append(dict(h, p=p, y=h["y"] if not dl else 0.0, on=True, level=h["level"] + (1 if multi else 0)))
+                    if multi and part:
+                        hs.append({"p": part[0]["p"], "y": 0.0, "level": 1, "on": True,
+                                   "text": r["label"] or f"{k + 1}번째 목차 ({r['pages'][0] + 1}쪽)"})
+                    hs += part
                 heads[:] = hs
                 fill()
+                if not heads:
+                    cnt_v.set("넣을 항목이 없습니다 — 쪽 보정을 확인하세요")
                 return
             try:
                 lv = max(1, min(5, int(o_lv.get())))
