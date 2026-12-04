@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.59"
+APP_VER = "1.0.60"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -6908,6 +6908,7 @@ class App:
         top = ttk.Frame(dlg, padding=(10, 8, 10, 0))
         top.pack(fill="x")
         o_off = tk.IntVar(value=0)
+        o_ex = tk.BooleanVar(value=True)
         op = ttk.Frame(top)
         if toc:
             runs = toc["runs"]
@@ -6931,6 +6932,8 @@ class App:
             sp.pack(side="left", padx=3)
             sp.bind("<Return>", lambda e: redo())
             ttk.Label(op, text="(자동 계산값에 더함)", foreground="#888").pack(side="left")
+            ttk.Checkbutton(top, text="그 쪽에 제목이 실제로 없는 항목은 제외 (다른 책의 목차 등)", variable=o_ex,
+                            command=lambda: redo()).pack(anchor="w", pady=(4, 0))
         else:
             ttk.Label(top, text=f"본문 글자 크기 약 {body:.1f}pt 보다 큰 글자·굵은 글자·번호(1. / 1.1 / 가. 등)로 제목을 찾았습니다.",
                       foreground="#555").pack(anchor="w")
@@ -7015,10 +7018,14 @@ class App:
                 use = [runs[pick]] if 0 <= pick < len(runs) else runs
                 multi = len(use) > 1
                 hs = []
+                skipped = [0]
                 for k, r in enumerate(use):
                     part = []
                     for h in r["heads"]:
                         p = h["p"] + dl
+                        if o_ex.get() and not dl and not h.get("matched", True):
+                            skipped[0] += 1
+                            continue
                         if 0 <= p < n:
                             part.append(dict(h, p=p, y=h["y"] if not dl else 0.0, on=True, level=h["level"] + (1 if multi else 0)))
                     if multi and part:
@@ -7027,6 +7034,8 @@ class App:
                     hs += part
                 heads[:] = hs
                 fill()
+                if skipped[0]:
+                    self.status.set(f"그 쪽에서 제목을 찾지 못한 항목 {skipped[0]}개를 제외했습니다.")
                 if not heads:
                     cnt_v.set("넣을 항목이 없습니다 — 쪽 보정을 확인하세요")
                 return
