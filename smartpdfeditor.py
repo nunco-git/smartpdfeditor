@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.55"
+APP_VER = "1.0.56"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3321,12 +3321,12 @@ class App:
         ttk.Label(f, textvariable=upd_status, foreground="#2b6cb0").pack(anchor="w")
         bf = ttk.Frame(f)
         bf.pack(fill="x", pady=(10, 0))
-        ttk.Button(bf, text="나중에", command=dlg.destroy).pack(side="right")
+        ab = ttk.Button(bf, text="⚡ 자동 업데이트")             # 맨 오른쪽 (창이 좁아도 잘리지 않게 가장 먼저 놓음)
+        ab.configure(command=lambda: self.auto_update(info, dlg, ab, upd_status))
+        ab.pack(side="right", padx=(4, 0))
         ttk.Button(bf, text="새 버전 내려받기", command=lambda: (webbrowser.open(DOWNLOAD_URL), dlg.destroy())).pack(
             side="right", padx=4)
-        ab = ttk.Button(bf, text="⚡ 자동 업데이트")
-        ab.configure(command=lambda: self.auto_update(info, dlg, ab, upd_status))
-        ab.pack(side="right", padx=4)
+        ttk.Button(bf, text="나중에", command=dlg.destroy).pack(side="right")
         dlg.bind("<Escape>", lambda e: dlg.destroy())
 
     # ---------- 사용 통계 ----------
