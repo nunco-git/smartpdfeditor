@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.54"
+APP_VER = "1.0.55"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -6565,8 +6565,9 @@ class App:
         top, bot = self.cv.yview()
         if self.view == "single":   # 한 쪽씩: 끝에 닿으면 다음/이전 쪽
             if direction > 0 and bot >= 0.999:
-                self.go(1)
-                return
+                if self.page_no < len(self.doc) - 1:
+                    self.go(1)
+                return                   # 마지막 쪽 끝에서는 그대로
             if direction < 0 and top <= 0.001 and self.page_no > 0:
                 self.go(-1)
                 self.cv.yview_moveto(1.0)
@@ -6594,6 +6595,8 @@ class App:
             n = self.page_no + step * (1 if self.view == "single" else self.cols())
             if self.cols() > 1:
                 n -= n % self.cols()
+            if (step > 0 and n >= len(self.doc)) or (step < 0 and n < 0):
+                return                       # 첫 쪽·마지막 쪽에서 더 넘기면 화면이 움직이지 않게
             self.goto(max(0, min(len(self.doc) - 1, n)))
 
     def jump(self, _=None):
