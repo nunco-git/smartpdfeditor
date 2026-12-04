@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.60"
+APP_VER = "1.0.61"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -6904,7 +6904,7 @@ class App:
         dlg.size_hint = (900, 680)
         heads = []
         o_bold, o_num = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
-        o_lv = tk.IntVar(value=3)
+        o_lv = tk.IntVar(value=4)
         top = ttk.Frame(dlg, padding=(10, 8, 10, 0))
         top.pack(fill="x")
         o_off = tk.IntVar(value=0)
@@ -7027,7 +7027,7 @@ class App:
                             skipped[0] += 1
                             continue
                         if 0 <= p < n:
-                            part.append(dict(h, p=p, y=h["y"] if not dl else 0.0, on=True, level=h["level"] + (1 if multi else 0)))
+                            part.append(dict(h, p=p, y=h["y"] if not dl else 0.0, on=True, level=min(4, h["level"]) + (1 if multi else 0)))
                     if multi and part:
                         hs.append({"p": part[0]["p"], "y": 0.0, "level": 1, "on": True,
                                    "text": r["label"] or f"{k + 1}번째 목차 ({r['pages'][0] + 1}쪽)"})
@@ -7042,7 +7042,7 @@ class App:
             try:
                 lv = max(1, min(5, int(o_lv.get())))
             except (tk.TclError, ValueError):
-                lv = 3
+                lv = 4
             heads[:] = [dict(h, on=True) for h in pdfconv.detect_headings(lines, body, n, o_bold.get(), o_num.get(), lv)]
             fill()
             if not heads:
