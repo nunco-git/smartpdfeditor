@@ -1527,6 +1527,7 @@ def detect_headings(lines, body, npages, use_bold=True, use_number=True, max_lev
     """collect_lines 결과에서 제목 줄을 골라 단계(1~max_levels)를 매김. 반환: [{"p","y","text","level"}]"""
     if not lines:
         return []
+    lines = sorted(lines, key=lambda L: (L["p"], round(L["y"], 3), L["x"]))        # PDF 안의 글 덩어리 순서가 아니라 화면에 보이는 위→아래 순서로
     # 쪽마다 반복되는 머리말·꼬리말은 제외
     cnt = {}
     for L in lines:
