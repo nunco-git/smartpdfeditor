@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.64"
+APP_VER = "1.0.65"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -6952,7 +6952,7 @@ class App:
             ttk.Label(op, text="단계 위 글자부터 (1이면 약간 큰 글자·굵은 글자도 포함)", foreground="#888").pack(side="left")
         cnt_v = tk.StringVar()
         ttk.Label(op, textvariable=cnt_v, foreground="#c0392b").pack(side="right")
-        lv_v = tk.IntVar(value=9)
+        lv_sel = {}
         sch_v = tk.StringVar()
         lvf = ttk.Frame(top)
         lvf.pack(fill="x", pady=(6, 0))
@@ -6995,18 +6995,16 @@ class App:
             for h in heads:
                 if h["on"]:
                     per[h["level"]] = per.get(h["level"], 0) + 1
-            mx = max(per) if per else 1
-            if lv_v.get() > mx or lv_v.get() < 1:
-                lv_v.set(mx)
+            mx = min(4, max(per)) if per else 1                  # 가장 큰 제목이 1단계, 하위 4단계까지만
             for w in lvf.winfo_children():
                 w.destroy()
-            ttk.Label(lvf, text="북마크 단계:").pack(side="left")
-            acc = 0
+            ttk.Label(lvf, text="넣을 단계 선택:").pack(side="left")
             for lv in range(1, mx + 1):
-                acc += per.get(lv, 0)
-                ttk.Radiobutton(lvf, text=f"{lv}단계까지 ({acc}개)", variable=lv_v, value=lv,
+                if lv not in lv_sel:
+                    lv_sel[lv] = tk.BooleanVar(value=True)
+                ttk.Checkbutton(lvf, text=f"{lv}단계 ({per.get(lv, 0)}개)", variable=lv_sel[lv],
                                 command=lambda: count()).pack(side="left", padx=6)
-            cnt_v.set(f"넣을 북마크 {sum(c for l_, c in per.items() if l_ <= lv_v.get())}개")
+            cnt_v.set(f"넣을 북마크 {sum(c for l_, c in per.items() if l_ <= 4 and lv_sel.get(l_) is not None and lv_sel[l_].get())}개")
             kc = {}
             for h in heads:
                 if h["on"] and h.get("kind"):
@@ -7054,7 +7052,7 @@ class App:
                             skipped[0] += 1
                             continue
                         if 0 <= p < n:
-                            part.append(dict(h, p=p, y=h["y"] if not dl else 0.0, on=True, level=min(4, h["level"]) + (1 if multi else 0)))
+                            part.append(dict(h, p=p, y=h["y"] if not dl else 0.0, on=True, level=min(4, h["level"] + (1 if multi else 0))))
                     if multi and part:
                         hs.append({"p": part[0]["p"], "y": 0.0, "level": 1, "on": True,
                                    "text": r["label"] or f"{k + 1}번째 목차 ({r['pages'][0] + 1}쪽)"})
@@ -7115,9 +7113,11 @@ class App:
 
         def chosen():
             out, prev = [], 0
+            use = sorted(l_ for l_, v in lv_sel.items() if v.get() and l_ <= 4)
+            remap = {l_: i + 1 for i, l_ in enumerate(use)}      # 빠진 단계가 있으면 남은 단계끼리 1단계부터 이어서
             for h in heads:
-                if h["on"] and h["level"] <= lv_v.get():
-                    lv = min(h["level"], prev + 1)               # 단계가 두 칸 이상 건너뛰지 않게
+                if h["on"] and h["level"] in remap:
+                    lv = min(remap[h["level"]], prev + 1)               # 단계가 두 칸 이상 건너뛰지 않게
                     out.append(dict(h, level=lv))
                     prev = lv
             return out
