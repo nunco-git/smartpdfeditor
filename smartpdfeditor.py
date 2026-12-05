@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.68"
+APP_VER = "1.0.69"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -1616,6 +1616,39 @@ def install_ime_fix(root):
 
 # ───────────────────────── 글꼴 ─────────────────────────
 _font_cache = {}
+
+def scan_style(pix, rect, scale):
+    """스캔 그림(pix, 배율 scale)에서 rect(pt) 주변 배경색과 글자색을 추정. 반환 (배경 RGB 0~1, 글자 RGB 0~1)"""
+    W, H, n = pix.width, pix.height, pix.n
+    sm = pix.samples
+
+    def px(x, y):
+        i = (y * W + x) * n
+        return sm[i], sm[i + 1], sm[i + 2]
+    x0 = max(0, int(rect.x0 * scale)); y0 = max(0, int(rect.y0 * scale))
+    x1 = min(W - 1, int(rect.x1 * scale)); y1 = min(H - 1, int(rect.y1 * scale))
+    if x1 <= x0 or y1 <= y0:
+        return (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)
+    ring = []
+    for t in (2, 4):                                          # 글자 바깥 둘레의 색 → 종이 바탕
+        for x in range(max(0, x0 - t), min(W, x1 + t + 1), 2):
+            for y in (max(0, y0 - t), min(H - 1, y1 + t)):
+                ring.append(px(x, y))
+        for y in range(max(0, y0 - t), min(H, y1 + t + 1), 2):
+            for x in (max(0, x0 - t), min(W - 1, x1 + t)):
+                ring.append(px(x, y))
+    if not ring:
+        ring = [px(x0, y0)]
+    ring.sort(key=lambda c: c[0] + c[1] + c[2])
+    bg = ring[len(ring) // 2]
+    ins = [px(x, y) for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+    ins.sort(key=lambda c: c[0] + c[1] + c[2])
+    dark = ins[:max(1, len(ins) // 12)]
+    ink = tuple(sum(c[i] for c in dark) / len(dark) for i in range(3))
+    if sum(ink) / 3 > 150 or sum(ink) >= sum(bg) - 60:        # 글자가 너무 연하거나 바탕과 비슷하면 검정
+        ink = (25, 25, 25)
+    return tuple(c / 255 for c in bg), tuple(c / 255 for c in ink)
+
 
 def get_font(bold):
     """(PDF 안 글꼴이름, 글꼴파일경로 또는 None, fitz.Font) 반환. 한글 지원 글꼴 우선."""
@@ -3407,6 +3440,7 @@ class App:
         em.add_radiobutton(label="    조각 단위", value="span", variable=self.unit, command=self.reload_items)
         em.add_checkbutton(label="새 글자가 길면 글자 크기 줄이기", variable=self.autofit)
         em.add_command(label="쪽 전체 글자 목록으로 편집...", command=self.page_edit_dialog)
+        em.add_command(label="스캔본 글자 고치기 (현재 쪽)...", command=self.scan_edit_dialog)
         em.add_separator()
         em.add_checkbutton(label="원래 글꼴 유지해서 수정 (없는 글자만 기본 글꼴)", variable=self.keep_font)
         mb.add_cascade(label="편집", menu=em)
@@ -5854,7 +5888,7 @@ class App:
         if self.doc:
             n = len(self.items_for(self.page_no))
             self.status.set(f"{self.page_no + 1}쪽: {n}개 편집 대상 · 글자를 클릭하면 수정합니다." if n
-                            else "이 쪽에서 글자를 찾지 못했습니다 (스캔 이미지 PDF일 수 있습니다).")
+                            else "이 쪽에서 글자를 찾지 못했습니다 (스캔 이미지 PDF면 [편집 → 스캔본 글자 고치기]를 쓰세요).")
 
     def annots_for(self, p):
         if p not in self.annot_cache:
@@ -6861,6 +6895,203 @@ class App:
         dlg.bind("<Escape>", lambda e: dlg.destroy())
         fill()
         dlg.grab_set()
+
+    def scan_edit_dialog(self):
+        """스캔한(그림으로 된) 쪽의 글자를 글자 인식으로 찾아, 고친 곳만 배경색으로 덮고 새 글자를 써 넣음"""
+        if not self.doc:
+            return
+        import pdfconv
+        p = self.page_no
+        pg = self.doc[p]
+        if pg.rotation:
+            messagebox.showinfo(APP, "회전된 쪽은 아직 지원하지 않습니다. [쪽 → 회전]으로 0도로 만든 뒤 해 주세요.")
+            return
+        if not pdfconv.page_needs_ocr(pg):
+            messagebox.showinfo(APP, "이 쪽에는 이미 글자가 있습니다. 글자를 직접 클릭해서 고치거나 [쪽 전체 글자 목록으로 편집]을 쓰세요.")
+            return
+        eng, desc, aux = pdfconv.ocr_engine()
+        if not eng:
+            messagebox.showwarning(APP, desc)
+            return
+
+        def done(res, err):
+            if err == "cancel":
+                self.status.set("취소했습니다.")
+            elif err:
+                messagebox.showerror(APP, f"글자 인식 실패:\n{err}")
+            else:
+                self._scan_edit_window(p, res, desc)
+
+        def work(pr):
+            pr(0, 10, f"{p + 1}쪽 글자 인식 중... ({desc})")
+            r = pdfconv.ocr_lines(pg, eng, aux)
+            pr(10, 10, "완료")
+            return r
+        self._run_job("스캔본 글자 인식", work, done)
+
+    def _scan_edit_window(self, p, lines, desc):
+        lines = [L for L in lines if L["text"].strip()]
+        if not lines:
+            messagebox.showinfo(APP, "글자를 찾지 못했습니다. 스캔이 너무 흐리거나 기울었을 수 있습니다.")
+            return
+        pg = self.doc[p]
+        SC = 2.0
+        pix = pg.get_pixmap(matrix=fitz.Matrix(SC, SC), colorspace=fitz.csRGB, alpha=False)
+        dlg = Popup(self.root)
+        dlg.title(f"스캔본 글자 고치기 — {p + 1}쪽")
+        dlg.transient(self.root)
+        dlg.minsize(760, 520)
+        dlg.size_hint = (900, 680)
+        pend = {}
+        top = ttk.Frame(dlg, padding=(10, 8, 10, 0))
+        top.pack(fill="x")
+        ttk.Label(top, text=f"글자 인식 결과({desc})입니다. 틀리게 읽은 곳과 고치고 싶은 줄을 골라 새 글자를 넣으세요. "
+                  "고친 줄만 배경색으로 덮고 새 글자를 써 넣습니다. (줄의 단어 수가 같으면 바뀐 단어만 바꿉니다)",
+                  foreground="#555", wraplength=860).pack(anchor="w")
+        cnt_v = tk.StringVar()
+        ttk.Label(top, textvariable=cnt_v, foreground="#c0392b").pack(anchor="e")
+        mid = ttk.Frame(dlg, padding=(10, 4))
+        mid.pack(fill="both", expand=True)
+        tv = ttk.Treeview(mid, columns=("n", "old", "new"), show="headings", selectmode="browse")
+        for c, t, w, st_ in (("n", "번호", 50, False), ("old", "인식된 글자", 380, True), ("new", "고친 글자", 380, True)):
+            tv.heading(c, text=t)
+            tv.column(c, width=w, anchor="center" if c == "n" else "w", stretch=st_)
+        tv.tag_configure("chg", background="#fff4cc")
+        vs = ttk.Scrollbar(mid, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=vs.set)
+        tv.pack(side="left", fill="both", expand=True)
+        vs.pack(side="left", fill="y")
+        for i, L in enumerate(lines):
+            tv.insert("", "end", iid=str(i), values=(i + 1, L["text"], ""))
+        img_lbl = ttk.Label(dlg, anchor="w", relief="solid")
+        img_lbl.pack(fill="x", padx=10, pady=(2, 2))
+        ef = ttk.Frame(dlg, padding=(10, 0, 10, 4))
+        ef.pack(fill="x")
+        ttk.Label(ef, text="고칠 글자").pack(side="left")
+        ev = tk.StringVar()
+        ent = ttk.Entry(ef, textvariable=ev)
+        ent.pack(side="left", fill="x", expand=True, padx=6)
+        ttk.Label(ef, text="글자 크기").pack(side="left")
+        szv = tk.IntVar(value=100)
+        ttk.Spinbox(ef, from_=50, to=200, increment=5, width=4, textvariable=szv).pack(side="left", padx=(3, 0))
+        ttk.Label(ef, text="%").pack(side="left")
+        bot = ttk.Frame(dlg, padding=(10, 4, 10, 10))
+        bot.pack(fill="x")
+        cur = {"i": None, "img": None}
+
+        def count():
+            cnt_v.set(f"고친 줄 {len(pend)}개")
+
+        def on_sel(_=None):
+            sel_ = tv.selection()
+            if not sel_:
+                return
+            i = int(sel_[0])
+            cur["i"] = i
+            ev.set(pend.get(i, lines[i]["text"]))
+            ent.focus_set()
+            ent.select_range(0, "end")
+            x0, y0, x1, y1 = lines[i]["bbox"]
+            clip = fitz.Rect(x0 - 6, y0 - 4, x1 + 6, y1 + 4) & pg.rect
+            try:
+                z = max(1.0, min(3.0, 840 / max(1.0, clip.width)))
+                cp = pg.get_pixmap(matrix=fitz.Matrix(z, z), clip=clip, colorspace=fitz.csRGB, alpha=False)
+                cur["img"] = tk.PhotoImage(data=cp.tobytes("ppm"))
+                img_lbl.configure(image=cur["img"])
+            except Exception:
+                pass
+            try:
+                self.goto(p, max(0.0, y0 / pg.rect.height - 0.05))
+            except Exception:
+                pass
+
+        def commit(_=None):
+            i = cur["i"]
+            if i is None:
+                return "break"
+            new = ev.get().strip()
+            if not new or new == lines[i]["text"]:
+                pend.pop(i, None)
+                tv.item(str(i), values=(i + 1, lines[i]["text"], ""), tags=())
+            else:
+                pend[i] = new
+                tv.item(str(i), values=(i + 1, lines[i]["text"], new), tags=("chg",))
+            count()
+            nxt = str(i + 1)
+            if tv.exists(nxt):
+                tv.selection_set(nxt)
+                tv.see(nxt)
+            return "break"
+        tv.bind("<<TreeviewSelect>>", on_sel)
+        ent.bind("<Return>", commit)
+
+        def revert():
+            i = cur["i"]
+            if i is None:
+                return
+            pend.pop(i, None)
+            tv.item(str(i), values=(i + 1, lines[i]["text"], ""), tags=())
+            ev.set(lines[i]["text"])
+            count()
+
+        def apply_all():
+            commit()
+            if not pend:
+                dlg.destroy()
+                return
+            dlg.destroy()
+            try:
+                self.push_undo()
+                scale = max(0.3, min(3.0, (szv.get() or 100) / 100.0))
+                n = self._apply_scan_edits(pg, pix, SC, lines, pend, scale)
+                self.dirty = True
+                self.items_cache.clear()
+                self.refresh_pages([p])
+                self.status.set(f"{p + 1}쪽에서 {n}곳을 고쳤습니다. (Ctrl+Z 되돌리기, Ctrl+S 저장) 새 글자는 맑은 고딕 등 기본 글꼴로 들어갑니다.")
+            except Exception as ex:
+                messagebox.showerror(APP, f"수정 실패:\n{ex}")
+        ttk.Button(bot, text="적용", command=apply_all).pack(side="right", padx=4)
+        ttk.Button(bot, text="닫기", command=dlg.destroy).pack(side="right")
+        ttk.Button(bot, text="이 줄 되돌리기", command=revert).pack(side="left")
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        count()
+        tv.selection_set("0")
+        dlg.grab_set()
+
+    def _apply_scan_edits(self, pg, pix, SC, lines, pend, scale=1.0):
+        """고친 줄을 배경색으로 덮고 새 글자를 씀. 단어 수가 같으면 바뀐 단어만. 반환: 고친 곳 수"""
+        fb = get_font(False)
+        n = 0
+        W = pg.rect.width
+        for i, new in sorted(pend.items()):
+            L = lines[i]
+            ow, nw = [w[4] for w in L["words"]], new.split()
+            if len(ow) == len(nw):
+                jobs = [(L["words"][k][:4], nw[k], (L["words"][k + 1][0] - 1.5) if k + 1 < len(ow) else None) for k in range(len(ow)) if ow[k] != nw[k]]
+            else:
+                jobs = [(L["bbox"], new, False)]
+            for (x0, y0, x1, y1), text, word in jobs:          # word: False=줄 전체, 숫자=단어 오른쪽 한계(없으면 None)
+                r = fitz.Rect(x0, y0, x1, y1)
+                bg, ink = scan_style(pix, r, SC)
+                pg.draw_rect(fitz.Rect(r.x0 - 1.0, r.y0 - 0.5, r.x1 + 1.0, r.y1 + 0.5), color=None, fill=bg, overlay=True)
+                isw = word is not False
+                lh = max(r.height, (L["bbox"][3] - L["bbox"][1])) if isw else r.height     # 단어 하나만 바꿀 때도 줄 전체 글자 크기에 맞춤
+                size = max(4.0, lh * 1.04 * scale)
+                latin = all(ord(c) < 0x2E80 for c in text)
+                if fb[1] is None and latin:                    # 한글 글꼴 파일이 없을 땐 영문·숫자는 기본 글꼴로 (자간이 넓어지지 않게)
+                    f_name, f_file, f_obj = "helv", None, fitz.Font("helv")
+                else:
+                    f_name, f_file, f_obj = fb
+                tl = f_obj.text_length(text, fontsize=size)
+                room = (max(r.width * 1.1, (word if word else W - 14) - r.x0)) if isw else max(r.width, W - r.x0 - 14)
+                if tl > room > 0:
+                    size = max(4.0, size * room / tl)
+                kw = dict(fontsize=size, fontname=f_name, color=ink, overlay=True)
+                if f_file:
+                    kw["fontfile"] = f_file
+                pg.insert_text(fitz.Point(r.x0, (L["bbox"][3] if isw else r.y1) - lh * 0.2), text, **kw)
+                n += 1
+        return n
 
     def auto_bookmark_dialog(self, from_toc=False):
         """각 쪽의 제목·소제목을 글자 크기·굵기·번호로 찾아 목차(북마크)를 자동으로 만듦.
