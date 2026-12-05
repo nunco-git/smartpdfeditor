@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.66"
+APP_VER = "1.0.67"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -6861,14 +6861,14 @@ class App:
             return
         import pdfconv
         npg = len(self.doc)
-        if from_toc and self.path and not self.dirty and os.path.isfile(self.path):
-            try:
-                with open(self.path, "rb") as f:
-                    data = f.read()                                # 고치지 않은 파일은 그대로 읽어 빠르게
-            except OSError:
-                data = self.doc.tobytes()
-        else:
-            data = self.doc.tobytes()
+        def get_data():
+            if self.path and not self.dirty and os.path.isfile(self.path):
+                try:
+                    with open(self.path, "rb") as f:
+                        return f.read()                            # 고치지 않은 파일은 그대로 읽어 빠르게
+                except OSError:
+                    pass
+            return self.doc.tobytes()
 
         def done(res, err):
             if err == "cancel":
@@ -6880,9 +6880,9 @@ class App:
             else:
                 self._auto_bm_window(res[0], res[1], res[2])
         if from_toc:
-            self._run_job("목차 찾는 중", lambda pr: pdfconv.scan_toc(data, pr), done)
+            self._run_job("목차 찾는 중", lambda pr: pdfconv.scan_toc(get_data, pr), done)
         else:
-            self._run_job("제목 찾는 중", lambda pr: pdfconv.collect_lines(data, pr), done)
+            self._run_job("제목 찾는 중", lambda pr: pdfconv.collect_lines(get_data(), pr), done)
 
     def _auto_bm_window(self, lines, body, n, from_toc=False, scan=None):
         import pdfconv
@@ -7080,6 +7080,10 @@ class App:
             ix = sel_idx()
             if len(ix) == 1:
                 ev.set(heads[ix[0]]["text"])
+                try:
+                    self.goto(heads[ix[0]]["p"])                  # 고른 제목의 쪽을 본 화면에서 바로 보여줌
+                except Exception:
+                    pass
         tv.bind("<<TreeviewSelect>>", on_sel)
 
         def commit(_=None):
@@ -7172,6 +7176,11 @@ class App:
         ttk.Button(bot, text="북마크 패널에 추가", command=to_panel).pack(side="right", padx=4)
         dlg.bind("<Escape>", lambda e: dlg.destroy())
         redo()
+        if heads:                                                  # 처음부터 첫 제목이 선택된 상태로
+            tv.selection_set("0")
+            tv.focus("0")
+            tv.see("0")
+            ev.set(heads[0]["text"])
         dlg.grab_set()
 
     def _bm_tree(self, ch):

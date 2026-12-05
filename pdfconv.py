@@ -1760,16 +1760,27 @@ def scan_toc(src_bytes, progress=None, scan_all=True):
     1단계: 빠른 글자 추출로 점선+쪽번호 줄이 4개 이상인 쪽을 찾음 (0~70%)
     2단계: 후보 묶음마다 목차를 읽고 본문에서 제목을 찾아 쪽 번호 차이를 계산 (70~100%)
     반환 {"n": 쪽 수, "runs": [{"pages","label","entries","off","heads"}]}  — p = printed + off"""
+    import time as _t
+    last = [0.0]
+
+    def tk_(f, msg):
+        """실제 진행 비율 f(0~1)를 0.1초 간격으로만 알림 (너무 잦으면 화면이 버벅임)"""
+        now = _t.time()
+        if now - last[0] >= 0.1 or f >= 1:
+            last[0] = now
+            _tick(progress, int(f * 1000), 1000, msg)
+    if callable(src_bytes):
+        _tick(progress, 0, 1000, "파일을 읽는 중...")
+        src_bytes = src_bytes()
+    _tick(progress, 20, 1000, "파일을 여는 중...")
     doc = fitz.open("pdf", src_bytes)
     try:
         if doc.needs_pass:
             raise ValueError("암호가 걸린 PDF 입니다.")
         n = len(doc)
         plines, cand = [], []
-        step = max(1, n // 100)
         for pi in range(n):
-            if pi % step == 0:
-                _tick(progress, pi * 0.7, n, f"목차 쪽 찾는 중... ({pi + 1}/{n}쪽)")
+            tk_(0.03 + 0.67 * pi / n, f"목차 쪽 찾는 중... ({pi + 1}/{n}쪽)")
             try:
                 t = doc[pi].get_text("text")
             except Exception:
@@ -1791,7 +1802,9 @@ def scan_toc(src_bytes, progress=None, scan_all=True):
         tocset = {p for g in groups for p in range(g[0], g[-1] + 1)}
         runs = []
         for gi, g in enumerate(groups):
-            _tick(progress, n * (0.7 + 0.3 * gi / len(groups)), n, f"목차 읽는 중... ({gi + 1}/{len(groups)}번째 목차)")
+            g0 = 0.7 + 0.3 * gi / len(groups)
+            g1 = 0.7 + 0.3 * (gi + 1) / len(groups)
+            tk_(g0, f"목차 읽는 중... ({gi + 1}/{len(groups)}번째 목차)")
             pages = list(range(g[0], g[-1] + 1))
             ent = _parse_toc_run(doc, pages)
             if len(ent) < 4:
@@ -1809,7 +1822,8 @@ def scan_toc(src_bytes, progress=None, scan_all=True):
                         return raw_
                 return None
             votes = {}
-            for e in ent[:40]:
+            for vi, e in enumerate(ent[:40]):
+                tk_(g0 + (g1 - g0) * 0.4 * vi / 40, f"쪽 번호 차이 계산 중... ({gi + 1}/{len(groups)}번째 목차)")
                 key = _norm_t(e["text"])[:14]
                 if len(key) < 3:
                     continue
@@ -1820,7 +1834,8 @@ def scan_toc(src_bytes, progress=None, scan_all=True):
                         break
             off = max(votes, key=lambda k: (votes[k], -abs(k))) if votes else lo - ent[0]["printed"]
             heads = []
-            for e in ent:
+            for ei, e in enumerate(ent):
+                tk_(g0 + (g1 - g0) * (0.4 + 0.6 * ei / len(ent)), f"제목 위치 확인 중... ({ei + 1}/{len(ent)}) ({gi + 1}/{len(groups)}번째 목차)")
                 p = e["printed"] + off
                 key = _norm_t(e["text"])[:14]
                 hit = None
@@ -1848,7 +1863,7 @@ def scan_toc(src_bytes, progress=None, scan_all=True):
                     label = x
                     break
             runs.append({"pages": pages, "label": label, "entries": ent, "off": off, "heads": heads, "votes": votes.get(off, 0)})
-        _tick(progress, n, n, "완료")
+        _tick(progress, 1000, 1000, "완료")
         return {"n": n, "runs": runs}
     finally:
         doc.close()
