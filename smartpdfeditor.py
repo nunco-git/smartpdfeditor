@@ -251,7 +251,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.67"
+APP_VER = "1.0.68"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3669,6 +3669,11 @@ class App:
 
         def ssep():
             ttk.Separator(nav, orient="vertical").pack(side="left", fill="y", padx=6)
+        def tbtn(text, cmd, tip):
+            b_ = ttk.Button(nav, text=text, command=cmd, width=2)
+            b_.pack(side="left", padx=1)
+            Tooltip(b_, tip)
+        tbtn("⏮", lambda: self.goto(0), "맨 앞 쪽 (Ctrl+Home)")
         sbtn("prev", lambda: self.go(-1), "이전 쪽 (PgUp)")
         self.page_var = tk.StringVar(value="0 / 0")
         e = ttk.Entry(nav, textvariable=self.page_var, width=9, justify="center")
@@ -3677,6 +3682,7 @@ class App:
         e.bind("<Return>", self.jump)
         Tooltip(e, "쪽 번호를 넣고 Enter (Ctrl+G)")
         sbtn("next", lambda: self.go(1), "다음 쪽 (PgDn)")
+        tbtn("⏭", lambda: self.goto(len(self.doc) - 1) if self.doc else None, "맨 뒤 쪽 (Ctrl+End)")
         ssep()
         sbtn("zoom_out", lambda: self.set_zoom(self.zoom / 1.2), "축소 (Ctrl+-)")
         self.zoom_lbl = ttk.Label(nav, text=f"{round(self.zoom * 100)}%", width=5, anchor="center")
@@ -3859,6 +3865,8 @@ class App:
             return lambda e: None if isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox)) else f()
         r.bind("<Prior>", nav(lambda: self.go(-1)))
         r.bind("<Next>", nav(lambda: self.go(1)))
+        r.bind("<Control-Home>", nav(lambda: self.goto(0)))
+        r.bind("<Control-End>", nav(lambda: self.doc and self.goto(len(self.doc) - 1)))
         r.bind("<Home>", nav(lambda: self.goto(0)))
         r.bind("<End>", nav(lambda: self.goto(len(self.doc) - 1) if self.doc else None))
         r.bind("<Control-Key-1>", lambda e: (self.fit.set("width"), self.on_fit()))
@@ -5522,8 +5530,8 @@ class App:
         memo = MEMO_W if self._memo_pages and cols == 1 else 0   # 오른쪽 메모 칸만큼 빼고 맞춤
         if fit == "width":
             maxw = max(self.sizes[i][0] for i in pages)
-            sb = 0 if self.view == "single" else 4
-            z = (cw - 2 * MARGIN - (cols - 1) * GAP - sb - memo) / (cols * maxw)
+            sb = 0 if self.view == "single" else 1
+            z = (cw - (cols - 1) * GAP - sb - memo) / (cols * maxw)             # 가로맞춤: 좌우 여백 없이 가득
         else:
             maxh = max(self.sizes[i][1] for i in pages)
             z = (ch - 2 * MARGIN) / maxh
@@ -5545,7 +5553,8 @@ class App:
         rows = [pages[i:i + cols] for i in range(0, len(pages), cols)]
         memo = MEMO_W if self._memo_pages and cols == 1 else 0
         widths = [sum(self.sizes[p][0] * z for p in r) + GAP * (len(r) - 1) + memo for r in rows]
-        total_w = max([cw] + [w + 2 * MARGIN for w in widths])
+        hm = 0 if self.fit.get() == "width" else MARGIN                    # 가로맞춤이면 좌우 여백 없음
+        total_w = max([cw] + [w + 2 * hm for w in widths])
         y = MARGIN
         for r, rw in zip(rows, widths):
             x = (total_w - rw) / 2
