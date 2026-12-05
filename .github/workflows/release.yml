@@ -74,6 +74,19 @@ jobs:
           $p = Start-Process -FilePath dist\smartpdfeditor.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "selftest 실패: 종료코드 $($p.ExitCode)" }
 
+      - name: 설치 마법사 만들기 (사용자 폴더 설치 · 바탕화면 · 시작프로그램)
+        if: steps.ver.outputs.skip != '1'
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          try { Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/Korean.isl" -OutFile installer\Korean.isl } catch { "한국어 번역 파일을 받지 못해 영어 설치 화면으로 만듭니다" }
+          $v = "${{ steps.ver.outputs.tag }}".TrimStart("v")
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVer=$v" installer\SmartPDFEditor.iss
+          if ($LASTEXITCODE -ne 0) { throw "설치 마법사 만들기 실패" }
+          Get-Item dist\smartpdfeditor_setup.exe | Select-Object Name, Length
+
       - name: Releases에 올리기
         if: steps.ver.outputs.skip != '1'
         uses: softprops/action-gh-release@v2
@@ -84,4 +97,5 @@ jobs:
           body_path: docs/release-notes.md
           files: |
             dist/smartpdfeditor.exe
+            dist/smartpdfeditor_setup.exe
             LICENSE
