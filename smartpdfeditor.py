@@ -252,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.76"
+APP_VER = "1.0.77"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -398,8 +398,9 @@ HELP_SECTIONS = [
         ("소", "수정 — 글자 고치기"),
         "글자를 클릭 → 새 글자 입력 → Enter. 글자 크기·굵게도 바꿀 수 있습니다.",
         "[편집] 메뉴: 줄 단위/조각 단위, 새 글자가 길면 글자 크기 줄이기.  Ctrl+H 찾아 바꾸기",
-        ("소", "칸글자 — 빈 칸에 글자 넣기"),
-        "칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 넣습니다. (선이 없는 서류·스캔본은 범위 끌기, 기존 내용 지우고 쓰기 가능)",
+        ("소", "수정 — 빈 칸에 글자 넣기"),
+        "글자가 없는 칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 정렬해서 넣습니다. (선이 없는 서류·스캔본은 범위 끌기, 기존 내용 지우고 쓰기 가능)",
+        "넣은 글자를 다시 클릭하면 내용·정렬을 고치는 창이 열립니다. Ctrl+클릭 = 칸 안의 다른 글자도 같은 창으로 (정렬 자동 인식).",
         ("소", "색칠 — 형광펜"),
         "글자를 클릭하거나 영역을 끌어서 칠합니다.",
         "색: 빠른 색 4가지 · [색상표 ▾] 24가지 · '다른 색 직접 고르기'",
@@ -489,7 +490,7 @@ IPC_TOKEN = "PDFTE-1"
 SEARCH_MAX = 3000
 SHAPES = ("사각형", "원", "타원", "삼각형", "선", "화살표")
 BOX_SHAPES = ("사각형", "원", "타원", "삼각형")      # 영역을 끌어서 그리는 도형
-TOOLS = [("edit", "✎ 글자수정"), ("cell", "▭ 칸글자"), ("mark", "🖍 색칠"), ("hide", "■ 감추기"), ("shape", "◻ 도형"),
+TOOLS = [("edit", "✎ 글자수정"), ("mark", "🖍 색칠"), ("hide", "■ 감추기"), ("shape", "◻ 도형"),
          ("memo", "💬 메모"), ("erase", "⌫ 지우개"), ("capture", "✂ 캡쳐")]
 TOOL_LABEL = dict(TOOLS)
 HIDE_FILLS = {"검정": (0, 0, 0), "회색": (0.6, 0.6, 0.6), "흰색": (1, 1, 1)}      # 감추기로 덮는 색
@@ -3988,20 +3989,21 @@ class PageTools:
             return None
         return r
 
-    def _pt_cell_prompt(self, initial, erase_default):
+    def _pt_cell_prompt(self, initial, erase_default, style=None):
         """칸에 넣을 글자·크기·색·정렬 묻기 → dict 또는 None"""
         dlg = Popup(self.root)
-        dlg.title("칸에 글자 넣기")
+        dlg.title("칸에 글자 넣기 · 고치기")
         dlg.transient(self.root)
         dlg.resizable(False, False)
         frm = ttk.Frame(dlg, padding=10)
         frm.pack()
         g = lambda k, d: getattr(self, k, d)
+        st_ = style or {}
         tv = tk.StringVar(value=initial)
-        sv = tk.StringVar(value=str(g("_ft_size", 11)))
-        cv_ = tk.StringVar(value=g("_ft_color", "검정"))
-        al = tk.StringVar(value=g("_ft_align", "가운데"))
-        va = tk.StringVar(value=g("_ft_valign", "가운데"))
+        sv = tk.StringVar(value=str(st_.get("size", g("_ft_size", 11))))
+        cv_ = tk.StringVar(value=st_.get("color", g("_ft_color", "검정")))
+        al = tk.StringVar(value=st_.get("align", g("_ft_align", "가운데")))
+        va = tk.StringVar(value=st_.get("valign", g("_ft_valign", "가운데")))
         fit = tk.BooleanVar(value=g("_ft_fit", True))
         er = tk.BooleanVar(value=erase_default)
         ttk.Label(frm, text="칸에 넣을 글자").pack(anchor="w")
@@ -4040,8 +4042,9 @@ class PageTools:
                 size = 11.0
             self._ft_size, self._ft_color, self._ft_align, self._ft_valign, self._ft_fit = \
                 size, cv_.get(), al.get(), va.get(), fit.get()
-            res["v"] = dict(text=t, size=size, color=PageTools.HF_COLORS.get(cv_.get(), (0, 0, 0)),
-                            align={"왼쪽": 0, "가운데": 0.5, "오른쪽": 1}[al.get()], valign=va.get(), fit=fit.get(), erase=er.get())
+            res["v"] = dict(text=t, size=size, color=PageTools.HF_COLORS.get(cv_.get(), (0, 0, 0)), color_name=cv_.get(),
+                            align={"왼쪽": 0, "가운데": 0.5, "오른쪽": 1}[al.get()], align_name=al.get(),
+                            valign=va.get(), fit=fit.get(), erase=er.get())
             dlg.destroy()
         b = ttk.Frame(frm)
         b.pack(fill="x", pady=(8, 0))
@@ -4124,77 +4127,95 @@ class PageTools:
             if l.strip():
                 self._pt_text(page, l, (x, top + lh * k + size * 0.95), opt["align"], size, opt["color"])
 
-    CELL_HELP = (
-        "▭ 칸글자 — 빈 칸에 글자를 넣습니다\n"
-        "\n"
-        "① 칸 클릭: 칸 안을 클릭하면 그 칸을 찾아 글자를 정렬해서 넣습니다.\n"
-        "② 범위 끌기: 마우스로 끌어 범위를 정하면 그 범위에 넣습니다.\n"
-        "    (선이 없는 서류·스캔본용 · 기존 내용을 지우고 쓸 수 있습니다)\n"
-        "\n"
-        "Ctrl+Z 되돌리기 · Esc 글자수정으로 돌아가기")
+    # ── 글자수정 도구에서 쓰는 '칸에 글자 넣기'
+    def infer_cell_style(self, page, rect_u):
+        """칸 안의 기존 글자에서 정렬·크기·색을 알아냄 → (글자, dict) / 글자가 없으면 ("", {})"""
+        inner = fitz.Rect(rect_u.x0 + 1, rect_u.y0 + 1, rect_u.x1 - 1, rect_u.y1 - 1)
+        spans, bb = [], None
+        try:
+            with unrotated(page):
+                dd = page.get_text("dict", clip=inner)
+        except Exception:
+            return "", {}
+        lines = []
+        for blk in dd.get("blocks", []):
+            for ln in blk.get("lines", []):
+                t = "".join(sp_["text"] for sp_ in ln["spans"]).strip()
+                if not t:
+                    continue
+                lines.append(t)
+                spans.extend(sp_ for sp_ in ln["spans"] if sp_["text"].strip())
+                r = fitz.Rect(ln["bbox"])
+                bb = r if bb is None else bb | r
+        if not lines or bb is None:
+            return "", {}
+        rd = fitz.Rect(rect_u) * page.rotation_matrix
+        rd.normalize()
+        tb = fitz.Rect(bb) * page.rotation_matrix
+        tb.normalize()
+        gl, gr, gt, gb = tb.x0 - rd.x0, rd.x1 - tb.x1, tb.y0 - rd.y0, rd.y1 - tb.y1
+        if abs(gl - gr) <= max(3.0, 0.1 * rd.width) and min(gl, gr) > 4:
+            al = "가운데"
+        else:
+            al = "왼쪽" if gl <= gr else "오른쪽"
+        if abs(gt - gb) <= max(3.0, 0.15 * rd.height):
+            va = "가운데"
+        else:
+            va = "위" if gt < gb else "아래"
+        c = spans[0].get("color", 0)
+        rgb = ((c >> 16 & 255) / 255, (c >> 8 & 255) / 255, (c & 255) / 255)
+        name = min(PageTools.HF_COLORS, key=lambda k: sum((a - b) ** 2 for a, b in zip(PageTools.HF_COLORS[k], rgb)))
+        return " ".join(lines), {"size": round(spans[0].get("size", 11), 1), "color": name, "align": al, "valign": va}
 
-    def cell_help(self, manual=True):
-        if getattr(self, "_cell_help", None) and self._cell_help.winfo_exists():
-            self._cell_help.lift()
-            return
-        dlg = self._cell_help = Popup(self.root)
-        dlg.title("칸글자 도구 설명")
-        dlg.transient(self.root)
-        dlg.resizable(False, False)
-        frm = ttk.Frame(dlg, padding=12)
-        frm.pack()
-        tx = tk.Text(frm, width=60, height=8, wrap="word", font=("맑은 고딕", 10), relief="solid", bd=1, padx=8, pady=6)
-        tx.insert("1.0", PageTools.CELL_HELP)
-        tx.configure(state="disabled")
-        tx.pack()
-        keep = tk.BooleanVar(value=bool(self.conf["prefs"].get("cell_help_seen")))
-        bt = ttk.Frame(frm)
-        bt.pack(fill="x", pady=(8, 0))
-
-        def close():
-            if keep.get() != bool(self.conf["prefs"].get("cell_help_seen")):
-                self.conf["prefs"]["cell_help_seen"] = bool(keep.get())       # 체크하면 다음부터 자동으로 열지 않음
-                try:
-                    save_conf(self.conf)
-                except Exception:
-                    pass
-            dlg.destroy()
-        ttk.Checkbutton(bt, text="이 도구를 고를 때 설명 창 자동으로 열지 않기", variable=keep).pack(side="left")
-        ttk.Button(bt, text="닫기", command=close).pack(side="right")
-        dlg.protocol("WM_DELETE_WINDOW", close)
-        dlg.bind("<Escape>", lambda e: close())
-
-    def start_free_text(self):
-        """칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 정렬해서 넣음 (기존 내용 지우기 선택 가능)"""
-        if not self._pt_need_doc():
-            return
-
-        def hook(p, rect, pt):
-            page = self.doc[p]
-            from_drag = rect is not None
-            if rect is None:
-                rect = self.cell_rect_at(page, pt)
-                if rect is None:
-                    self.status.set("칸을 찾지 못했습니다(선이 없는 서류). 쓸 칸을 마우스로 끌어서 범위를 지정하세요.")
-                    return
-            x0, y0, x1, y1 = self.page_to_canvas_rect(p, rect)
-            self.cv.delete("sel")
-            self.cv.create_rectangle(x0, y0, x1, y1, outline="#e8001a", width=2, tags="sel")
-            self.root.update_idletasks()
-            old = ""
+    def cell_record_at(self, p, pt):
+        """이 프로그램에서 칸에 넣었던 글자를 다시 누르면 그때 설정(정렬 등)을 알려 줌"""
+        recs = getattr(self, "cell_records", [])
+        page = self.doc[p]
+        for rec in reversed(list(recs)):
+            path, pg, rect, opt = rec
+            if path != self.path or pg != p or not rect.contains(pt):
+                continue
             try:
                 with unrotated(page):
-                    old = " ".join(page.get_text("text", clip=fitz.Rect(rect.x0 + 1, rect.y0 + 1, rect.x1 - 1, rect.y1 - 1)).split())
+                    now = " ".join(page.get_text("text", clip=fitz.Rect(rect.x0 + 1, rect.y0 + 1, rect.x1 - 1, rect.y1 - 1)).split())
             except Exception:
-                pass
-            opt = self._pt_cell_prompt(old if from_drag else "", from_drag)
-            self.cv.delete("sel")
-            if not opt:
+                now = ""
+            key = "".join(opt["text"].split())[:6]
+            if key and key in "".join(now.split()):
+                return rect, opt
+            recs.remove(rec)                                  # 되돌리기 등으로 달라졌으면 잊음
+        return None
+
+    def cell_input(self, p, rect=None, pt=None, defaults=None):
+        """칸(클릭한 자리를 둘러싼 칸 또는 끌어서 정한 범위)에 글자 넣기·고치기 창을 띄움"""
+        page = self.doc[p]
+        from_drag = rect is not None and pt is None
+        if rect is None:
+            rect = self.cell_rect_at(page, pt)
+            if rect is None:
+                self.status.set("칸을 찾지 못했습니다(선이 없는 서류). 쓸 범위를 마우스로 끌어서 지정하세요.")
                 return
-            self.push_undo()
-            self.put_text_in_cell(p, rect, opt)
-            self._pt_finish([p], "넣었습니다. 다른 칸도 클릭하거나 끌어서 지정하세요. (Esc = 끝내기, Ctrl+Z 되돌리기)")
-        self.set_rect_hook(hook, "칸에 글자 넣기: 칸을 클릭하세요. 칸을 못 찾는 서류는 범위를 끌어서 지정하세요. (Esc = 끝내기)")
+        x0, y0, x1, y1 = self.page_to_canvas_rect(p, rect)
+        self.cv.delete("sel")
+        self.cv.create_rectangle(x0, y0, x1, y1, outline="#e8001a", width=2, tags="sel")
+        self.root.update_idletasks()
+        old, style = self.infer_cell_style(page, rect)
+        if defaults:                                          # 이 프로그램에서 넣었던 글자: 그때 설정 그대로
+            old = defaults["text"]
+            style = {"size": defaults["size"], "color": defaults["color_name"], "align": defaults["align_name"],
+                     "valign": defaults["valign"]}
+        opt = self._pt_cell_prompt(old, bool(old) or from_drag, style)
+        self.cv.delete("sel")
+        if not opt:
+            return
+        self.push_undo()
+        self.put_text_in_cell(p, rect, opt)
+        recs = self.__dict__.setdefault("cell_records", [])
+        recs[:] = [r for r in recs if not (r[0] == self.path and r[1] == p and abs(r[2].x0 - rect.x0) < 3 and abs(r[2].y0 - rect.y0) < 3)]
+        if opt["text"].strip():
+            recs.append((self.path, p, fitz.Rect(rect), opt))
+        del recs[:-200]
+        self._pt_finish([p], "칸에 넣었습니다. 글자를 다시 클릭하면 내용·정렬을 고칠 수 있습니다. (Ctrl+Z 되돌리기)")
 
     def start_field_click(self):
         """입력칸이 있는 PDF: 쪽에서 칸을 직접 클릭해 값을 넣음"""
@@ -4250,7 +4271,8 @@ class PageTools:
             if messagebox.askyesno(APP, "이 PDF에는 입력칸으로 만들어 둔 곳이 없어서 목록으로 채울 수 없습니다.\n"
                                    "(한글·워드에서 PDF로 바꾼 서류나 스캔한 서류가 보통 그렇습니다)\n\n"
                                    "대신 쪽 위의 빈 칸을 직접 클릭해서 글자를 써 넣을까요?"):
-                self.pick_tool("cell")
+                self.pick_tool("edit")
+                self.status.set("글자수정 도구: 빈 칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 넣습니다.")
             return
         dlg = Popup(self.root)
         dlg.title(f"양식 입력칸 채우기 — {len(fields)}칸")
@@ -4822,7 +4844,6 @@ class App(PageTools):
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
         pm.add_command(label="양식 입력칸 채우기...", command=self.form_dialog)
-        pm.add_command(label="칸에 글자 넣기 (칸 클릭 · 범위 끌기, 정렬·기존 내용 지우기)", command=lambda: self.pick_tool("cell"))
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
@@ -4912,10 +4933,9 @@ class App(PageTools):
         self.toolarea.pack(in_=bar, side="left", padx=(6, 0))
         self._fit_job = None
         self.toolbtns = ttk.Frame(self.toolarea)
-        short = {"edit": "수정", "cell": "칸글자", "mark": "색칠", "hide": "감추기", "shape": "도형", "memo": "메모",
+        short = {"edit": "수정", "mark": "색칠", "hide": "감추기", "shape": "도형", "memo": "메모",
                  "erase": "지우개", "capture": "캡쳐"}
-        tips = {"edit": "글자 수정 — 글자를 클릭 (Esc)",
-                "cell": "칸글자 — 칸을 클릭하거나 범위를 끌어서 지정해 글자 넣기 (정렬·기존 내용 지우기)",
+        tips = {"edit": "글자 수정 — 글자를 클릭 · 빈 칸을 클릭하거나 끌어서 칸에 글자 넣기 (Esc)",
                 "mark": "색칠 — 글자 클릭 또는 영역 끌기",
                 "hide": "감추기 — 아래 내용을 지우고 덮기", "shape": "도형 — 사각형·원·선·화살표 (Shift: 정사각형·정원)",
                 "memo": "메모 붙이기 (오른쪽에 펼쳐 보임)", "erase": "색칠·도형·메모 지우기",
@@ -7415,8 +7435,7 @@ class App(PageTools):
             self.app_mode.set("edit")
             self.set_app_mode()
             return
-        tips = {"edit": "글자를 클릭하면 수정합니다.",
-                "cell": "칸에 글자 넣기: 칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 넣습니다. (자세한 설명 버튼 · Esc = 글자수정으로)",
+        tips = {"edit": "글자를 클릭하면 수정 · 빈 칸을 클릭하거나 끌어서 범위를 정하면 그 칸에 글자를 넣습니다. (Ctrl+클릭 = 칸 안 글자의 정렬까지 수정)",
                 "mark": "글자를 클릭하거나 영역을 끌어서 색칠합니다.",
                 "hide": "글자를 클릭하거나 영역을 끌어서 감춥니다. (아래 내용은 실제로 지워집니다)",
                 "shape": "끌어서 도형을 그립니다. (Shift: 정사각형·정원·45° 선)",
@@ -7426,19 +7445,6 @@ class App(PageTools):
         m = self.mode.get()
         if m not in TOOL_LABEL:
             return
-        if m != "cell" and getattr(self, "rect_hook", None):          # 칸글자 도구에서 다른 도구로 바꾸면 범위 지정 끝
-            self.rect_hook = None
-            self.click_hook = None
-            self._rh = None
-            self.cv.delete("sel")
-            try:
-                self.cv.configure(cursor="")
-            except Exception:
-                pass
-        if m == "cell" and not getattr(self, "rect_hook", None):
-            self.start_free_text()
-            if not quiet and not self.conf["prefs"].get("cell_help_seen"):
-                self.root.after(150, lambda: self.cell_help(False))      # 처음 고를 때 자세한 설명을 한 번 보여 줌
         if not quiet:
             self.status.set(tips[m])
         self.cv.delete("hl")
@@ -7543,6 +7549,12 @@ class App(PageTools):
                 return
         self.press = (cx, cy, p) if p is not None else None
         self.dragging = False
+        self.press_blank = False                 # 글자수정 도구: 글자 없는 곳에서 눌렀으면 칸/범위 입력용
+        if p is not None and self.mode.get() == "edit" and self.app_mode.get() == "edit":
+            try:
+                self.press_blank = self.hit_pt(p, self.canvas_to_page(p, cx, cy)) is None
+            except Exception:
+                self.press_blank = False
 
     def constrain(self, x0, y0, x1, y1, e):
         """Shift: 정사각형·정삼각형 꼴 / 선은 45° 단위.  '원'은 항상 정원"""
@@ -7593,6 +7605,14 @@ class App(PageTools):
             self.select_text(p, a, self.canvas_to_page(p, cx, cy))
             return
         mode = self.mode.get()
+        if mode == "edit" and self.press and getattr(self, "press_blank", False):
+            x0, y0, p0 = self.press
+            x, y = self.clamp_to_page(p0, self.cv.canvasx(e.x), self.cv.canvasy(e.y))
+            if abs(x - x0) + abs(y - y0) > 6:       # 글자 없는 곳에서 끌면 칸 범위 지정
+                self.dragging = True
+                self.cv.delete("sel")
+                self.cv.create_rectangle(x0, y0, x, y, outline="#e8001a", dash=(5, 3), width=2, tags="sel")
+            return
         if not self.press or mode not in ("mark", "hide", "shape", "capture"):
             return
         x, y = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
@@ -7708,12 +7728,27 @@ class App(PageTools):
         if self.page_at(x1, y1) != p:
             return
         if mode == "edit":
+            if self.dragging and getattr(self, "press_blank", False):       # 끌어서 범위 지정 → 그 범위에 글자
+                a, b = self.canvas_to_page(p, x0, y0), self.canvas_to_page(p, *self.clamp_to_page(p, x1, y1))
+                r = fitz.Rect(min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y))
+                if r.width > 4 and r.height > 4:
+                    self.cell_input(p, rect=r)
+                return
             it = self.hit_pt(p, pt)
-            if it:
+            ctrl = bool(getattr(e, "state", 0) & 0x4)
+            rec = self.cell_record_at(p, pt)
+            if it and rec and not (getattr(e, "state", 0) & 0x1):      # 칸에 넣었던 글자 → 내용·정렬 고치기 창
+                self.cell_input(p, rect=rec[0], pt=pt, defaults=rec[1])
+            elif it and ctrl:                                          # Ctrl+클릭: 칸 안 글자를 정렬까지 고침
+                c = self.cell_rect_at(self.doc[p], pt)
+                self.cell_input(p, rect=c or fitz.Rect(it["rect"]), pt=pt if c else None)
+            elif it:
                 if getattr(e, "state", 0) & 0x1:          # Shift+클릭 = 문단 전체 창
                     self.edit_dialog(it, p)
                 else:
                     self.inline_edit(it, p)
+            else:                                          # 글자 없는 곳 클릭 → 그 칸에 글자 넣기
+                self.cell_input(p, pt=pt)
         elif mode in ("mark", "hide"):
             it = self.hit_pt(p, pt)
             if it:
