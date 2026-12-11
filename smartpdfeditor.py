@@ -252,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.78"
+APP_VER = "1.0.79"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3255,7 +3255,7 @@ class PageTools:
         ttk.Entry(frm, textvariable=img_v, width=26).grid(row=r, column=1, columnspan=2, sticky="w")
 
         def pick_img():
-            fp = filedialog.askopenfilename(parent=dlg, filetypes=[("그림", "*.png *.jpg *.jpeg *.bmp *.gif"), ("모든 파일", "*.*")])
+            fp = filedialog.askopenfilename(parent=dlg, filetypes=PageTools.IMG_TYPES)
             if fp:
                 img_v.set(fp)
         ttk.Button(frm, text="찾기", width=5, command=pick_img).grid(row=r, column=3, sticky="w", padx=(4, 0))
@@ -3344,27 +3344,38 @@ class PageTools:
                 if -w <= x <= rr.width + w and -w <= y <= rr.height + w:
                     self._pt_text(page, txt, (x, y), 0.5, size, col, opac, ang, over)
 
+    IMG_TYPES = [("모든 그림 파일", "*.png *.jpg *.jpeg *.jfif *.bmp *.gif *.tif *.tiff *.jp2"), ("모든 파일", "*.*")]
+
     @staticmethod
-    def _pt_png(path, opacity=1.0, white_transparent=False, thr=235):
-        """그림 → PNG 바이트 (진하기 반영, 필요하면 흰 배경을 투명하게, 여백 잘라냄)"""
-        from PIL import Image
-        im = Image.open(path).convert("RGBA")
+    def _pt_png(path, opacity=1.0, white_transparent=False, thr=235, max_side=1400):
+        """그림 파일 → PNG 바이트 (진하기 반영, 필요하면 흰 배경을 투명하게, 여백 잘라냄). PyMuPDF 만 사용 (PIL 필요 없음)"""
+        pix = fitz.Pixmap(path)
+        if pix.colorspace is None or pix.colorspace.n != 3:         # 흑백·CMYK 등은 RGB 로
+            pix = fitz.Pixmap(fitz.csRGB, pix)
+        if max(pix.width, pix.height) > max_side:                    # 너무 큰 그림은 줄여서 (속도·파일 크기)
+            k = max_side / max(pix.width, pix.height)
+            pix = fitz.Pixmap(pix, max(1, int(pix.width * k)), max(1, int(pix.height * k)))
+        if not pix.alpha:
+            pix = fitz.Pixmap(pix, 1)                                # 투명도 칸 추가
+        w, h = pix.width, pix.height
+        buf = bytearray(pix.samples)
         if white_transparent:
-            px = im.load()
-            for y in range(im.height):
-                for x in range(im.width):
-                    r, g, b, a = px[x, y]
-                    if min(r, g, b) >= thr:
-                        px[x, y] = (r, g, b, 0)
-            bb = im.getchannel("A").getbbox()
-            if bb:
-                im = im.crop(bb)
+            R, G, B, A = buf[0::4], buf[1::4], buf[2::4], buf[3::4]
+            buf[3::4] = bytes(0 if (r >= thr and g >= thr and b >= thr) else a for r, g, b, a in zip(R, G, B, A))
+            al = buf[3::4]
+            rows = [y for y in range(h) if any(al[y * w:(y + 1) * w])]
+            cols = [x for x in range(w) if any(al[x::w])]
+            if rows and cols:
+                y0, y1, x0, x1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+                if (x1 - x0, y1 - y0) != (w, h):
+                    out = bytearray()
+                    for y in range(y0, y1):
+                        out += buf[(y * w + x0) * 4:(y * w + x1) * 4]
+                    buf, w, h = out, x1 - x0, y1 - y0
         if opacity < 0.999:
-            a = im.getchannel("A").point(lambda v: int(v * opacity))
-            im.putalpha(a)
-        bio = io.BytesIO()
-        im.save(bio, "PNG")
-        return bio.getvalue()
+            lut = bytes(int(v * opacity) for v in range(256))
+            buf[3::4] = bytes(buf[3::4]).translate(lut)
+        return fitz.Pixmap(fitz.csRGB, w, h, bytes(buf), True).tobytes("png")
 
     def _pt_image(self, page, png, center, wpt, hpt, overlay=True):
         """보이는 쪽 좌표의 center 에 wpt×hpt 크기로 그림을 놓음 (회전된 쪽도 똑바로 보이게)"""
@@ -3434,7 +3445,7 @@ class PageTools:
         lb.bind("<<ListboxSelect>>", show)
 
         def add():
-            fp = filedialog.askopenfilename(parent=dlg, filetypes=[("그림", "*.png *.jpg *.jpeg *.bmp *.gif"), ("모든 파일", "*.*")])
+            fp = filedialog.askopenfilename(parent=dlg, filetypes=PageTools.IMG_TYPES)
             if not fp:
                 return
             white = messagebox.askyesno(APP, "흰 배경을 투명하게 만들까요?\n(스캔한 도장·서명 사진이면 [예] 를 권합니다.\n"
