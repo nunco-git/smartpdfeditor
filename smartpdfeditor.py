@@ -252,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.72"
+APP_VER = "1.0.73"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3538,7 +3538,7 @@ class PageTools:
                 self.cv.configure(cursor="")
             except Exception:
                 pass
-            self.status.set("도장 찍기를 끝냈습니다.")
+            self.status.set("클릭 입력을 끝냈습니다.")
 
     # ───────── 4. 쪽 정리 ─────────
     def organize_dialog(self):
@@ -3551,7 +3551,19 @@ class PageTools:
         dlg = Popup(self.root)
         dlg.title("쪽 정리 — 순서 바꾸기 · 삭제 · 복제 · 끼워 넣기")
         dlg.transient(self.root)
-        dlg.geometry("940x640")
+        dlg.geometry("1100x720")
+        dlg.resizable(True, True)
+        def maximize():
+            if not dlg.winfo_exists():
+                return
+            try:
+                dlg.state("zoomed")                                            # 윈도우: 최대화
+            except tk.TclError:
+                try:
+                    dlg.attributes("-zoomed", True)
+                except tk.TclError:
+                    dlg.geometry(f"{dlg.winfo_screenwidth()}x{dlg.winfo_screenheight() - 80}+0+0")
+        dlg.after(250, maximize)                                               # 처음부터 전체 화면
         top = ttk.Frame(dlg, padding=(8, 8, 8, 0))
         top.pack(fill="x")
         cvf = ttk.Frame(dlg, padding=8)
@@ -3563,7 +3575,7 @@ class PageTools:
         vsb.pack(side="left", fill="y")
         info = tk.StringVar()
         ttk.Label(dlg, textvariable=info, foreground="#555").pack(anchor="w", padx=10)
-        TW, TH = 120, 160
+        TW, TH = 150, 200
         CW, CH = TW + 20, TH + 36
         keep, cache = {}, {}
         st = {"anchor": None, "drag": None}
@@ -3576,7 +3588,7 @@ class PageTools:
             return None, None
 
         def thumb(e):
-            key = (e["k"], e.get("i"), id(e.get("doc")), e["rot"], e.get("w"), e.get("h"))
+            key = (e["k"], e.get("i"), id(e.get("doc")), e["rot"], e.get("w"), e.get("h"), TW)
             if key in cache:
                 return cache[key]
             if e["k"] == "b":
@@ -3609,6 +3621,20 @@ class PageTools:
         def cols():
             return max(1, tc.winfo_width() // CW)
 
+        size_v = tk.IntVar(value=TW)
+
+        def set_size(_=None):
+            nonlocal TW, TH, CW, CH
+            try:
+                w = max(70, min(500, int(float(size_v.get()))))
+            except (ValueError, tk.TclError):
+                return
+            if w == TW:
+                return
+            TW, TH = w, int(w * 4 / 3)
+            CW, CH = TW + 20, TH + 36
+            draw()
+
         def draw():
             tc.delete("all")
             keep.clear()
@@ -3634,7 +3660,7 @@ class PageTools:
                 tc.create_text(cx, y0 + 12 + TH + 8, text=f"{k + 1}번째 · {label}", fill="#333", font=("맑은 고딕", 8))
             rows = -(-len(seq) // c)
             tc.configure(scrollregion=(0, 0, c * CW, max(rows * CH, 1)))
-            info.set(f"전체 {len(seq)}쪽 (원래 {n0}쪽) · 선택 {len(sel)}쪽 · 쪽을 누르고(Ctrl·Shift 로 여러 쪽) 위 버튼을 쓰거나, 끌어서 옮기세요.")
+            info.set(f"전체 {len(seq)}쪽 (원래 {n0}쪽) · 선택 {len(sel)}쪽 · 쪽을 누르고(Ctrl·Shift 로 여러 쪽) 위 버튼을 쓰거나, 끌어서 옮기세요 · Ctrl+마우스휠 = 쪽 크기")
 
         def at(ev):
             x, y = tc.canvasx(ev.x), tc.canvasy(ev.y)
@@ -3824,7 +3850,13 @@ class PageTools:
         ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=4)
         btn("빈 쪽 넣기", add_blank, "고른 쪽 바로 뒤(없으면 맨 끝)에 빈 쪽")
         btn("PDF·그림 쪽 끼워 넣기...", add_files, "다른 PDF나 그림 파일의 쪽을 고른 쪽 바로 뒤(없으면 맨 끝)에 끼워 넣습니다")
-        ttk.Button(top, text="처음으로", command=reset).pack(side="right")
+        ttk.Button(top, text="처음으로", command=reset).pack(side="right", padx=(6, 0))
+        sz = ttk.Frame(top)
+        sz.pack(side="right")
+        ttk.Label(sz, text="쪽 크기").pack(side="left", padx=(0, 4))
+        ttk.Scale(sz, from_=70, to=500, variable=size_v, orient="horizontal", length=170).pack(side="left")
+        size_v.trace_add("write", lambda *a: set_size())
+        tc.bind("<Control-MouseWheel>", lambda e: (size_v.set(size_v.get() + (30 if e.delta > 0 else -30)), set_size(), "break")[2])
         dlg.bind("<Delete>", lambda e: delete())
 
         res = {"ok": False}
@@ -3893,6 +3925,100 @@ class PageTools:
         self.render(goto=self.page_no)
         self.status.set(f"쪽을 정리했습니다. 전체 {len(doc)}쪽 (Ctrl+Z 되돌리기, Ctrl+S 저장)")
 
+    # ───────── 빈 칸에 글자 직접 쓰기 / 입력칸 클릭 입력 ─────────
+    def _pt_text_prompt(self):
+        """클릭한 자리에 쓸 글자·크기·색을 묻는 작은 창 → (글자, 크기, 색) 또는 None"""
+        dlg = Popup(self.root)
+        dlg.title("글자 쓰기")
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        frm = ttk.Frame(dlg, padding=10)
+        frm.pack()
+        tv = tk.StringVar()
+        sv = tk.StringVar(value=str(getattr(self, "_ft_size", 11)))
+        cv_ = tk.StringVar(value=getattr(self, "_ft_color", "검정"))
+        ttk.Label(frm, text="클릭한 자리에 쓸 글자").pack(anchor="w")
+        ent = ttk.Entry(frm, textvariable=tv, width=42)
+        ent.pack(pady=4)
+        ent.focus_set()
+        o = ttk.Frame(frm)
+        o.pack(anchor="w")
+        ttk.Label(o, text="크기").pack(side="left")
+        ttk.Spinbox(o, textvariable=sv, from_=6, to=72, width=4).pack(side="left", padx=(4, 12))
+        ttk.Label(o, text="색").pack(side="left")
+        ttk.Combobox(o, textvariable=cv_, values=list(PageTools.HF_COLORS), width=7, state="readonly").pack(side="left", padx=4)
+        res = {"v": None}
+
+        def ok(_=None):
+            t = tv.get()
+            if not t.strip():
+                dlg.destroy()
+                return
+            try:
+                size = max(4.0, min(200.0, float(sv.get())))
+            except ValueError:
+                size = 11.0
+            self._ft_size, self._ft_color = size, cv_.get()
+            res["v"] = (t, size, PageTools.HF_COLORS.get(cv_.get(), (0, 0, 0)))
+            dlg.destroy()
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(8, 0))
+        ttk.Button(b, text="취소", command=dlg.destroy).pack(side="right")
+        ttk.Button(b, text="넣기", command=ok).pack(side="right", padx=4)
+        ent.bind("<Return>", ok)
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+        dlg.wait_window()
+        return res["v"]
+
+    def start_free_text(self):
+        if not self._pt_need_doc():
+            return
+
+        def hook(p, pt):
+            r = self._pt_text_prompt()
+            if not r:
+                return
+            text, size, col = r
+            page = self.doc[p]
+            d = pt * page.rotation_matrix                           # 클릭한 자리 (보이는 쪽 좌표)
+            self.push_undo()
+            self._pt_text(page, text, (d.x, d.y + size * 0.35), 0, size, col)     # 클릭한 높이가 글자 가운데쯤
+            self._pt_finish([p], "글자를 넣었습니다. 다른 칸도 클릭하세요. (Esc = 끝내기, Ctrl+Z 되돌리기)")
+        self.set_click_hook(hook, "빈 칸에 글자 쓰기: 글자를 쓸 자리(왼쪽 시작점)를 클릭하세요. (Esc = 끝내기)")
+
+    def start_field_click(self):
+        """입력칸이 있는 PDF: 쪽에서 칸을 직접 클릭해 값을 넣음"""
+        def hook(p, pt):
+            page = self.doc[p]
+            hit = None
+            for w in (page.widgets() or []):
+                rr = fitz.Rect(w.rect)
+                rr.x0 -= 2; rr.y0 -= 2; rr.x1 += 2; rr.y1 += 2
+                if rr.contains(pt) and w.field_type_string not in ("Signature", "Button"):
+                    hit = w
+                    break
+            if hit is None:
+                self.status.set("여기는 입력칸이 아닙니다. 입력칸(칸 모양)을 클릭하세요. (Esc = 끝내기)")
+                return
+            t = hit.field_type_string
+            name = hit.field_name or "입력칸"
+            if t == "CheckBox":
+                value = "Off" if hit.field_value not in ("Off", "", None) else hit.on_state()
+            elif t == "RadioButton":
+                value = hit.on_state()
+            else:
+                ch = list(hit.choice_values or []) if t in ("ComboBox", "ListBox") else []
+                prompt = name + (("\n선택지: " + " / ".join(map(str, ch[:12]))) if ch else "")
+                value = _ask_text(self.root, "입력", prompt, hit.field_value or "", False)
+                if value is None:
+                    return
+            self.push_undo()
+            hit.field_value = value
+            hit.update()
+            self._pt_finish([p], f"'{name}' 칸을 채웠습니다. 다른 칸도 클릭하세요. (Esc = 끝내기)")
+        self.set_click_hook(hook, "입력칸을 클릭하면 값을 넣을 수 있습니다. (Esc = 끝내기)")
+
     # ───────── 9. 양식 입력칸 채우기 ─────────
     def form_dialog(self):
         if not self._pt_need_doc():
@@ -3912,15 +4038,20 @@ class PageTools:
             messagebox.showwarning(APP, f"입력칸을 읽을 수 없습니다.\n{ex}")
             return
         if not fields:
-            messagebox.showinfo(APP, "이 PDF에는 채울 수 있는 입력칸(양식)이 없습니다.\n\n"
-                                "일반 문서 위에 글자를 얹고 싶으면 도구의 [메모] 로 원하는 자리에 글을 쓰세요.")
+            if messagebox.askyesno(APP, "이 PDF에는 입력칸으로 만들어 둔 곳이 없어서 목록으로 채울 수 없습니다.\n"
+                                   "(한글·워드에서 PDF로 바꾼 서류나 스캔한 서류가 보통 그렇습니다)\n\n"
+                                   "대신 쪽 위의 빈 칸을 직접 클릭해서 글자를 써 넣을까요?"):
+                self.start_free_text()
             return
         dlg = Popup(self.root)
         dlg.title(f"양식 입력칸 채우기 — {len(fields)}칸")
         dlg.transient(self.root)
         dlg.geometry("720x560")
-        ttk.Label(dlg, text="값을 쓰고 [적용] 을 누르세요. 이름을 누르면 그 쪽으로 이동합니다. (체크칸은 눌러서 선택)",
-                  foreground="#555").pack(anchor="w", padx=10, pady=(8, 2))
+        hd = ttk.Frame(dlg)
+        hd.pack(fill="x", padx=10, pady=(8, 2))
+        ttk.Label(hd, text="값을 쓰고 [적용] 을 누르세요. 이름을 누르면 그 쪽으로 이동합니다. (체크칸은 눌러서 선택)",
+                  foreground="#555").pack(side="left")
+        ttk.Button(hd, text="쪽에서 칸을 직접 클릭해 입력", command=lambda: (res.__setitem__("click", True), dlg.destroy())).pack(side="right")
         host = ttk.Frame(dlg)
         host.pack(fill="both", expand=True, padx=8)
         cv = tk.Canvas(host, highlightthickness=0)
@@ -3934,6 +4065,7 @@ class PageTools:
         cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
         inner.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
         rows = []
+        res = {"ok": False}
         for r_, (pi, xr, name, ftype, val, choices, on) in enumerate(fields):
             lab = tk.Label(inner, text=f"{pi + 1}쪽  {name[:34]}", anchor="w", width=42, cursor="hand2", fg="#1565c0")
             lab.grid(row=r_, column=0, sticky="w", padx=(0, 6), pady=1)
@@ -3948,8 +4080,6 @@ class PageTools:
                 v = tk.StringVar(value=val or "")
                 ttk.Entry(inner, textvariable=v, width=32).grid(row=r_, column=1, sticky="w")
             rows.append((pi, xr, name, ftype, val, on, v))
-        res = {"ok": False}
-
         def ok():
             res["ok"] = True
             dlg.destroy()
@@ -3960,6 +4090,9 @@ class PageTools:
         dlg.bind("<Escape>", lambda e: dlg.destroy())
         dlg.grab_set()
         dlg.wait_window()
+        if res.get("click"):
+            self.start_field_click()
+            return
         if not res["ok"]:
             return
         changes = []
@@ -4480,6 +4613,7 @@ class App(PageTools):
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
         pm.add_command(label="양식 입력칸 채우기...", command=self.form_dialog)
+        pm.add_command(label="빈 칸에 글자 직접 쓰기 (클릭한 자리에)...", command=self.start_free_text)
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
