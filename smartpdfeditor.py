@@ -252,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.73"
+APP_VER = "1.0.74"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3531,9 +3531,18 @@ class PageTools:
         if msg:
             self.status.set(msg)
 
+    def set_rect_hook(self, fn, msg=""):
+        self.rect_hook = fn
+        self.set_click_hook(lambda p, pt: None, msg)
+        self.click_hook = None                      # 사각형 방식만 쓰고, 클릭 방식 훅은 끔
+        self.rect_hook = fn
+
     def end_click_hook(self):
-        if getattr(self, "click_hook", None):
+        if getattr(self, "click_hook", None) or getattr(self, "rect_hook", None):
             self.click_hook = None
+            self.rect_hook = None
+            self._rh = None
+            self.cv.delete("sel")
             try:
                 self.cv.configure(cursor="")
             except Exception:
@@ -3926,40 +3935,109 @@ class PageTools:
         self.status.set(f"쪽을 정리했습니다. 전체 {len(doc)}쪽 (Ctrl+Z 되돌리기, Ctrl+S 저장)")
 
     # ───────── 빈 칸에 글자 직접 쓰기 / 입력칸 클릭 입력 ─────────
-    def _pt_text_prompt(self):
-        """클릭한 자리에 쓸 글자·크기·색을 묻는 작은 창 → (글자, 크기, 색) 또는 None"""
+    # ── 칸 찾기: 클릭한 자리를 둘러싼 선(표의 칸)을 찾음
+    def cell_rect_at(self, page, pt):
+        """pt(회전 0 기준 좌표)를 둘러싼 칸(선으로 둘러싸인 사각형). 못 찾으면 None"""
+        hs, vs = [], []
+        with unrotated(page):
+            try:
+                drawings = page.get_drawings()
+            except Exception:
+                return None
+        def hseg(y, a, b):
+            hs.append((y, min(a, b), max(a, b)))
+
+        def vseg(x, a, b):
+            vs.append((x, min(a, b), max(a, b)))
+        for d in drawings:
+            for it in d.get("items", []):
+                if it[0] == "l":
+                    p1, p2 = it[1], it[2]
+                    if abs(p1.y - p2.y) <= 1.5:
+                        hseg((p1.y + p2.y) / 2, p1.x, p2.x)
+                    elif abs(p1.x - p2.x) <= 1.5:
+                        vseg((p1.x + p2.x) / 2, p1.y, p2.y)
+                elif it[0] == "re":
+                    r = fitz.Rect(it[1])
+                    if r.height <= 2.5:
+                        hseg((r.y0 + r.y1) / 2, r.x0, r.x1)
+                    elif r.width <= 2.5:
+                        vseg((r.x0 + r.x1) / 2, r.y0, r.y1)
+                    else:
+                        hseg(r.y0, r.x0, r.x1); hseg(r.y1, r.x0, r.x1)
+                        vseg(r.x0, r.y0, r.y1); vseg(r.x1, r.y0, r.y1)
+                elif it[0] == "qu":
+                    r = it[1].rect
+                    if r.height <= 2.5:
+                        hseg((r.y0 + r.y1) / 2, r.x0, r.x1)
+                    elif r.width <= 2.5:
+                        vseg((r.x0 + r.x1) / 2, r.y0, r.y1)
+        tol = 2.0
+        ups = [y for y, a, b in hs if y < pt.y - 0.5 and a - tol <= pt.x <= b + tol]
+        dns = [y for y, a, b in hs if y > pt.y + 0.5 and a - tol <= pt.x <= b + tol]
+        lfs = [x for x, a, b in vs if x < pt.x - 0.5 and a - tol <= pt.y <= b + tol]
+        rts = [x for x, a, b in vs if x > pt.x + 0.5 and a - tol <= pt.y <= b + tol]
+        if not (ups and dns and lfs and rts):
+            return None
+        r = fitz.Rect(max(lfs), max(ups), min(rts), min(dns))
+        if r.width < 6 or r.height < 6 or r.width > page.rect.width * 0.98 or r.height > page.rect.height * 0.98:
+            return None
+        return r
+
+    def _pt_cell_prompt(self, initial, erase_default):
+        """칸에 넣을 글자·크기·색·정렬 묻기 → dict 또는 None"""
         dlg = Popup(self.root)
-        dlg.title("글자 쓰기")
+        dlg.title("칸에 글자 넣기")
         dlg.transient(self.root)
         dlg.resizable(False, False)
         frm = ttk.Frame(dlg, padding=10)
         frm.pack()
-        tv = tk.StringVar()
-        sv = tk.StringVar(value=str(getattr(self, "_ft_size", 11)))
-        cv_ = tk.StringVar(value=getattr(self, "_ft_color", "검정"))
-        ttk.Label(frm, text="클릭한 자리에 쓸 글자").pack(anchor="w")
-        ent = ttk.Entry(frm, textvariable=tv, width=42)
+        g = lambda k, d: getattr(self, k, d)
+        tv = tk.StringVar(value=initial)
+        sv = tk.StringVar(value=str(g("_ft_size", 11)))
+        cv_ = tk.StringVar(value=g("_ft_color", "검정"))
+        al = tk.StringVar(value=g("_ft_align", "가운데"))
+        va = tk.StringVar(value=g("_ft_valign", "가운데"))
+        fit = tk.BooleanVar(value=g("_ft_fit", True))
+        er = tk.BooleanVar(value=erase_default)
+        ttk.Label(frm, text="칸에 넣을 글자").pack(anchor="w")
+        ent = ttk.Entry(frm, textvariable=tv, width=44)
         ent.pack(pady=4)
         ent.focus_set()
+        ent.select_range(0, "end")
         o = ttk.Frame(frm)
-        o.pack(anchor="w")
+        o.pack(anchor="w", pady=(2, 0))
         ttk.Label(o, text="크기").pack(side="left")
-        ttk.Spinbox(o, textvariable=sv, from_=6, to=72, width=4).pack(side="left", padx=(4, 12))
+        ttk.Spinbox(o, textvariable=sv, from_=5, to=72, width=4).pack(side="left", padx=(4, 12))
         ttk.Label(o, text="색").pack(side="left")
         ttk.Combobox(o, textvariable=cv_, values=list(PageTools.HF_COLORS), width=7, state="readonly").pack(side="left", padx=4)
+        f1 = ttk.Frame(frm)
+        f1.pack(anchor="w", pady=(6, 0))
+        ttk.Label(f1, text="가로").pack(side="left", padx=(0, 4))
+        for t in ("왼쪽", "가운데", "오른쪽"):
+            ttk.Radiobutton(f1, text=t, value=t, variable=al).pack(side="left", padx=(0, 6))
+        f2 = ttk.Frame(frm)
+        f2.pack(anchor="w")
+        ttk.Label(f2, text="세로").pack(side="left", padx=(0, 4))
+        for t in ("위", "가운데", "아래"):
+            ttk.Radiobutton(f2, text=t, value=t, variable=va).pack(side="left", padx=(0, 6))
+        ttk.Checkbutton(frm, text="칸보다 길면 글자 크기를 줄이거나 줄바꿈해서 칸 안에 맞춤", variable=fit).pack(anchor="w", pady=(6, 0))
+        ttk.Checkbutton(frm, text="칸 안에 있던 기존 내용은 지우고 쓰기  (글자를 비워 두면 지우기만)", variable=er).pack(anchor="w")
         res = {"v": None}
 
         def ok(_=None):
             t = tv.get()
-            if not t.strip():
+            if not t.strip() and not er.get():
                 dlg.destroy()
                 return
             try:
                 size = max(4.0, min(200.0, float(sv.get())))
             except ValueError:
                 size = 11.0
-            self._ft_size, self._ft_color = size, cv_.get()
-            res["v"] = (t, size, PageTools.HF_COLORS.get(cv_.get(), (0, 0, 0)))
+            self._ft_size, self._ft_color, self._ft_align, self._ft_valign, self._ft_fit = \
+                size, cv_.get(), al.get(), va.get(), fit.get()
+            res["v"] = dict(text=t, size=size, color=PageTools.HF_COLORS.get(cv_.get(), (0, 0, 0)),
+                            align={"왼쪽": 0, "가운데": 0.5, "오른쪽": 1}[al.get()], valign=va.get(), fit=fit.get(), erase=er.get())
             dlg.destroy()
         b = ttk.Frame(frm)
         b.pack(fill="x", pady=(8, 0))
@@ -3971,21 +4049,108 @@ class PageTools:
         dlg.wait_window()
         return res["v"]
 
+    @staticmethod
+    def _pt_wrap(fobj, text, size, width):
+        lines = []
+        for para in text.split("\n"):
+            cur = ""
+            for ch in para:
+                if cur and fobj.text_length(cur + ch, fontsize=size) > width:
+                    k = cur.rfind(" ")
+                    if k > 0 and ch != " ":
+                        lines.append(cur[:k])
+                        cur = cur[k + 1:] + ch
+                    else:
+                        lines.append(cur)
+                        cur = ch.lstrip() if ch == " " else ch
+                else:
+                    cur += ch
+            lines.append(cur)
+        return lines
+
+    def put_text_in_cell(self, p, rect_u, opt):
+        """rect_u(회전 0 기준 칸) 안에 글자를 정렬해서 넣음. opt 의 erase 가 켜져 있으면 칸 안 기존 내용을 먼저 지움"""
+        page = self.doc[p]
+        rect_u = fitz.Rect(rect_u)
+        inner = fitz.Rect(rect_u.x0 + 1, rect_u.y0 + 1, rect_u.x1 - 1, rect_u.y1 - 1)
+        if opt["erase"] and not inner.is_empty:
+            with unrotated(page):
+                had_text = bool(page.get_text("text", clip=inner).strip())
+                if had_text:
+                    page.add_redact_annot(inner, fill=False)
+                    try:
+                        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+                    except (TypeError, AttributeError):
+                        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+                else:                                                # 글자가 아니라 그림(스캔)이면 흰색으로 덮음
+                    try:
+                        imgs = [fitz.Rect(i["bbox"]) for i in page.get_image_info()]
+                    except Exception:
+                        imgs = []
+                    if any(r.intersects(inner) for r in imgs):
+                        page.draw_rect(fitz.Rect(inner.x0 + 0.5, inner.y0 + 0.5, inner.x1 - 0.5, inner.y1 - 0.5),
+                                       color=None, fill=(1, 1, 1), overlay=True)
+        text = opt["text"].strip("\n")
+        if not text.strip():
+            return
+        rd = fitz.Rect(rect_u) * page.rotation_matrix                # 보이는 쪽 좌표의 칸
+        rd.normalize()
+        pad = min(2.5, rd.width * 0.08, rd.height * 0.15)
+        aw, ah = rd.width - 2 * pad, rd.height - 2 * pad
+        fobj = self._pt_font(text)[2]
+        size = opt["size"]
+        lines = text.split("\n")
+        if opt["fit"]:
+            size = min(size, max(5.0, ah / 1.2))
+            widest = lambda sz: max(fobj.text_length(l, fontsize=sz) for l in lines)
+            if widest(size) > aw:
+                s1 = size * aw / widest(size)                        # 한 줄 그대로 줄이면 이 크기
+                if len(lines) == 1 and s1 >= max(6.0, opt["size"] * 0.7):
+                    size = s1
+                else:                                                # 너무 작아지면 줄바꿈
+                    lines = self._pt_wrap(fobj, text, size, aw)
+                    while size > 5 and len(lines) * size * 1.2 > ah:
+                        size -= 0.5
+                        lines = self._pt_wrap(fobj, text, size, aw)
+        lh = size * 1.2
+        block = lh * len(lines)
+        top = {"위": rd.y0 + pad, "가운데": rd.y0 + (rd.height - block) / 2, "아래": rd.y1 - pad - block}[opt["valign"]]
+        x = {0: rd.x0 + pad, 0.5: (rd.x0 + rd.x1) / 2, 1: rd.x1 - pad}[opt["align"]]
+        for k, l in enumerate(lines):
+            if l.strip():
+                self._pt_text(page, l, (x, top + lh * k + size * 0.95), opt["align"], size, opt["color"])
+
     def start_free_text(self):
+        """칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 정렬해서 넣음 (기존 내용 지우기 선택 가능)"""
         if not self._pt_need_doc():
             return
 
-        def hook(p, pt):
-            r = self._pt_text_prompt()
-            if not r:
-                return
-            text, size, col = r
+        def hook(p, rect, pt):
             page = self.doc[p]
-            d = pt * page.rotation_matrix                           # 클릭한 자리 (보이는 쪽 좌표)
+            from_drag = rect is not None
+            if rect is None:
+                rect = self.cell_rect_at(page, pt)
+                if rect is None:
+                    self.status.set("칸을 찾지 못했습니다(선이 없는 서류). 쓸 칸을 마우스로 끌어서 범위를 지정하세요.")
+                    return
+            x0, y0, x1, y1 = self.page_to_canvas_rect(p, rect)
+            self.cv.delete("sel")
+            self.cv.create_rectangle(x0, y0, x1, y1, outline="#e8001a", width=2, tags="sel")
+            self.root.update_idletasks()
+            old = ""
+            try:
+                with unrotated(page):
+                    old = " ".join(page.get_text("text", clip=fitz.Rect(rect.x0 + 1, rect.y0 + 1, rect.x1 - 1, rect.y1 - 1)).split())
+            except Exception:
+                pass
+            opt = self._pt_cell_prompt(old if from_drag else "", from_drag)
+            self.cv.delete("sel")
+            if not opt:
+                return
             self.push_undo()
-            self._pt_text(page, text, (d.x, d.y + size * 0.35), 0, size, col)     # 클릭한 높이가 글자 가운데쯤
-            self._pt_finish([p], "글자를 넣었습니다. 다른 칸도 클릭하세요. (Esc = 끝내기, Ctrl+Z 되돌리기)")
-        self.set_click_hook(hook, "빈 칸에 글자 쓰기: 글자를 쓸 자리(왼쪽 시작점)를 클릭하세요. (Esc = 끝내기)")
+            self.put_text_in_cell(p, rect, opt)
+            self._pt_finish([p], "넣었습니다. 다른 칸도 클릭하거나 끌어서 지정하세요. (Esc = 끝내기, Ctrl+Z 되돌리기)")
+        self.set_rect_hook(hook, "칸에 글자 넣기: 칸을 클릭하세요. 칸을 못 찾는 서류는 범위를 끌어서 지정하세요. (Esc = 끝내기)")
 
     def start_field_click(self):
         """입력칸이 있는 PDF: 쪽에서 칸을 직접 클릭해 값을 넣음"""
@@ -4613,7 +4778,7 @@ class App(PageTools):
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
         pm.add_command(label="양식 입력칸 채우기...", command=self.form_dialog)
-        pm.add_command(label="빈 칸에 글자 직접 쓰기 (클릭한 자리에)...", command=self.start_free_text)
+        pm.add_command(label="칸에 글자 넣기 (칸 클릭 · 범위 끌기, 정렬·기존 내용 지우기)...", command=self.start_free_text)
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
@@ -7277,6 +7442,15 @@ class App(PageTools):
             self.memo_drag = None
             self.rotate_pages([hit[0]], hit[1])
             return
+        rh = getattr(self, "rect_hook", None)
+        if rh:                                   # 칸 클릭 또는 끌어서 범위 지정
+            self.press = None
+            self.selecting = None
+            self.memo_drag = None
+            cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+            p = self.page_at(cx, cy) if self.doc else None
+            self._rh = (p, cx, cy) if p is not None else None
+            return
         hook = getattr(self, "click_hook", None)
         if hook:                                 # 도장 찍기 같은 '클릭해서 놓기' 동작
             self.press = None
@@ -7327,6 +7501,13 @@ class App(PageTools):
         return min(max(x, sx), sx + sw), min(max(y, sy), sy + sh)
 
     def on_drag(self, e):
+        if getattr(self, "_rh", None):           # 범위 지정 중: 점선 사각형
+            p, x0, y0 = self._rh
+            x, y = self.clamp_to_page(p, self.cv.canvasx(e.x), self.cv.canvasy(e.y))
+            self.cv.delete("sel")
+            if abs(x - x0) + abs(y - y0) > 6:
+                self.cv.create_rectangle(x0, y0, x, y, outline="#e8001a", dash=(5, 3), width=2, tags="sel")
+            return
         if self.panning:
             self.pan_move(e)
             return
@@ -7387,6 +7568,19 @@ class App(PageTools):
                                     arrowshape=(4 * w + 6, 4 * w + 6, 1.5 * w + 2))
 
     def on_release(self, e):
+        if getattr(self, "_rh", None):           # 범위 지정 끝: 끌었으면 그 범위, 그냥 클릭이면 클릭한 칸
+            p, x0, y0 = self._rh
+            self._rh = None
+            self.cv.delete("sel")
+            x, y = self.clamp_to_page(p, self.cv.canvasx(e.x), self.cv.canvasy(e.y))
+            rh = getattr(self, "rect_hook", None)
+            if rh:
+                if abs(x - x0) > 6 and abs(y - y0) > 6:
+                    a, b = self.canvas_to_page(p, x0, y0), self.canvas_to_page(p, x, y)
+                    rh(p, fitz.Rect(min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y)), None)
+                else:
+                    rh(p, None, self.canvas_to_page(p, x0, y0))
+            return
         if self.panning:
             self.pan_end(e)
             return
