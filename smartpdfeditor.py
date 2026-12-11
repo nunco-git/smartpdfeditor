@@ -252,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.74"
+APP_VER = "1.0.75"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -398,6 +398,9 @@ HELP_SECTIONS = [
         ("소", "수정 — 글자 고치기"),
         "글자를 클릭 → 새 글자 입력 → Enter. 글자 크기·굵게도 바꿀 수 있습니다.",
         "[편집] 메뉴: 줄 단위/조각 단위, 새 글자가 길면 글자 크기 줄이기.  Ctrl+H 찾아 바꾸기",
+        ("소", "칸글자 — 빈 칸에 글자 넣기"),
+        "칸을 클릭하면 그 칸 안에, 마우스로 끌어서 범위를 정하면 그 범위 안에 글자를 넣습니다. 왼쪽·가운데·오른쪽 정렬, 칸 크기에 맞춤, 기존 내용 지우고 쓰기를 고를 수 있습니다.",
+        "선이 없는 서류나 스캔본은 칸을 끌어서 지정하세요. (범위를 끌어서 지정하면 기존 글자가 입력창에 미리 채워져 바로 고칠 수 있습니다)",
         ("소", "색칠 — 형광펜"),
         "글자를 클릭하거나 영역을 끌어서 칠합니다.",
         "색: 빠른 색 4가지 · [색상표 ▾] 24가지 · '다른 색 직접 고르기'",
@@ -487,7 +490,7 @@ IPC_TOKEN = "PDFTE-1"
 SEARCH_MAX = 3000
 SHAPES = ("사각형", "원", "타원", "삼각형", "선", "화살표")
 BOX_SHAPES = ("사각형", "원", "타원", "삼각형")      # 영역을 끌어서 그리는 도형
-TOOLS = [("edit", "✎ 글자수정"), ("mark", "🖍 색칠"), ("hide", "■ 감추기"), ("shape", "◻ 도형"),
+TOOLS = [("edit", "✎ 글자수정"), ("cell", "▭ 칸글자"), ("mark", "🖍 색칠"), ("hide", "■ 감추기"), ("shape", "◻ 도형"),
          ("memo", "💬 메모"), ("erase", "⌫ 지우개"), ("capture", "✂ 캡쳐")]
 TOOL_LABEL = dict(TOOLS)
 HIDE_FILLS = {"검정": (0, 0, 0), "회색": (0.6, 0.6, 0.6), "흰색": (1, 1, 1)}      # 감추기로 덮는 색
@@ -2185,6 +2188,8 @@ ICON_DATA = {
         "tab_x_hot": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACzElEQVR42nWTTWxUdRTFf/f//79XOv2aMgikJn7EHRJtCTZFFoSVaxePvamJwZ0JhpiYvA6GLQtDTIxCDPIRmLAhYtGwaKJUArJpS01cmHTEIInTdL5n3rz3vy6mSMFwVveem3s25xx4BhpFlufgShRZBdnKPbXEYIrgHx3aM+zT0cNCNukwZPhyN7M3X7p9+y8ABRHQpwQ0iqyUStnfb7/1fmhM0SIToQgIZKp0lUaCP3OtnX38wb17vcciAqBxbKRY9H/O7P9iexgcbXQSetZkqCoA1oppt20+CKg5e0vrnXd2Ly21AIxGkZVi0Zdnpme3h8HRjU43zfJ5T5JYMcZJEDitVq19fa9WX3m1l/f+YDq07TRAKYqMnVtd5cNDe4bx4XyW9gY0n5ddl68akoTuL4tor0f4xpvs/PaiaK1m1xcW0vGRkX2ViV3XZ364+cAJ6MNu7vCwM/m6WE+lYutff8nYseNou0WyssLO85doXf+O2unPkdFRxHtVlSPAXQeghn2hESFVlYEB6mfPoO02Y8eOgyrN0mU2Tn6GDA6iIJmqYHQKwACIyhM7jUGcI7l/vz/nciS/raKdDgQBqPb9o//jNk1cy1TBGNFmk3ByihfOXaB5tUSyvMz43AkkCGmc+wZTKKgTPKrl/wTEd76vZ0OJTVOnhYLu+OqstG/Ms3EiRpMEGQjJf/IpIkLt4nlsoWAkSa8AWI0iO/LjQv2jFyd2jIfhgVaSpL2VZdu4dAFxDhkbo7u4iG80SNfX06HymqsauZOpnTs1O+tFQYgRVpGHD6Z/Kjh74FG1mplcThERVBFrNavVGA1Dlw4OVpqk0y///OsfGsdGHmebOJbK/PywOj21zQWzRpVsM4hGwFpHI00Xa93We6/dXfpd+7R/0oUtBfnn4PRM6vVdhSkLKkgZY66tdXo39vd7YAT8/+qqILpp7fPw7P1fjOxQoW5mTJ4AAAAASUVORK5CYII=",
     },
 }
+ICON_DATA["light"]["t_cell"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAB4UlEQVR4nM2Uz2pTQRjFz5mZm5gmaSGLggufQBeiUCwEbqtpSKDgquADia/gQ7gSBVOI4Gy7cpWlmy7ctMb849Lk3jkuyo1pSIrxD3hWw8x8vzl8nPmAvyyuWf+O9If1q5W7Yhw/3ymVrkKSVMMmgFJpZJKkaLx/OwAgAkCjcbITOPkM8i6J4iZACVeQvhqVH3a7bwYOAJwbaRrMPUBnkj4CtJJudUrSAMoAPgOx5+xIAOAAIEmS4O5UbJaF95+6H15t4vCg0U6sNftJkoQ5MJcxrMRx7ADAe5/eBsrvGcPK4v4NoKTgvU+bzWat0TjJgP5aoFRxtVr0/XIwzhYT55bupQAwg+0ZOylLkVblU2KICsFcXAyf0HJMtx64IObnKwKv2boYLwOv+5JN70dRNOucdoarih4fH29VRmFrd3e7fzkYv5B0EzD3RJo4jl29Xu+f9nrFw6P2S9KU8l8lBVkbcTbFa+/ffYnj2Nhi2a51GILG3vvUew8AydOj9gMS2xIkiQADKeMyBQDBex8OGu2xtT+7QgBotVrb02C+ATgDroMNKJM4BJe7FQCxQrIwDzawVzCh1ul0hg4A0rRKcHIO8hHJ/fwtrpw/DmD+BvOvd56mVeJfDIdNan9J//+A/QGf99X4o2+o5gAAAABJRU5ErkJggg=="
+ICON_DATA["dark"]["t_cell"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAABKklEQVR4nM2UMU7DQBBF3zgWKCHCEj0ngIoCQU3LAag4DeIKXISWkiYHoISCAwRQpAQl3k/BrLHMYmPJSHxpJe+u5+2f2dHCwLL4Icnaf+0AmWkQR9/AfLkrgOCjjzIfr5VLSYWkJ0kr9dfKYwuA3E8RsA/MgDtg9AunGVACZ8CxMypgcMitmV33yVfSEjiNBvLG/lRSzuetbTpAMXZaX28Cg5ltJO1JKjvM5cCLp/0jMLp6AHa8Lqn+DF7DE2DRBky5SAHXbQGp+QGwNrO3VJCkCTAB5sBFGzDzYs+BbUlXwLjOcsc3wKOnPWoDLmq3u5R0COzWQLF2wcwCECQlaxib9FzS2E8tgfvYsA1dStqqNXbpjApowDNw5E3aR+8ea/zZ4zCk/v8D+wF5gbC8diSc1wAAAABJRU5ErkJggg=="
 
 # 프로그램 아이콘 (스마트클립 색: 주황 바탕 · 흰 문서 · 갈색 PDF 띠) — 창 제목줄·작업표시줄용
 APP_ICON_PNG = {
@@ -4120,6 +4125,59 @@ class PageTools:
             if l.strip():
                 self._pt_text(page, l, (x, top + lh * k + size * 0.95), opt["align"], size, opt["color"])
 
+    CELL_HELP = (
+        "▭ 칸글자 도구 — 표·서식의 빈 칸에 글자를 넣습니다\n"
+        "\n"
+        "■ 사용 방법 (2가지)\n"
+        "  ① 칸 클릭: 글자를 넣을 칸 안을 클릭하면, 그 칸을 둘러싼 선을 찾아 칸 전체를 빨간 테두리로 보여 줍니다.\n"
+        "      → 입력창에서 글자를 쓰면 그 칸 안에 정렬되어 들어갑니다. (병합된 칸도 선 기준으로 찾습니다)\n"
+        "  ② 범위를 끌어서 지정: 마우스를 누른 채 끌어 사각형 범위를 정하면, 그 범위 안에 글자를 넣습니다.\n"
+        "      → 선이 없는 서류, 스캔한 서류, 칸을 못 찾을 때 쓰세요.\n"
+        "\n"
+        "■ 입력창에서 고를 수 있는 것\n"
+        "  · 가로 정렬: 왼쪽 / 가운데 / 오른쪽     · 세로 정렬: 위 / 가운데 / 아래\n"
+        "  · 글자 크기, 색\n"
+        "  · 칸보다 길면 글자 크기를 줄이거나 줄바꿈해서 칸 안에 맞춤\n"
+        "  · 칸 안에 있던 기존 내용은 지우고 쓰기 — 범위를 끌어서 지정하면 기본으로 켜지고, 기존 글자가 입력창에 미리 채워져 바로 고칠 수 있습니다.\n"
+        "    글자를 비워 두고 [넣기] 를 누르면 기존 내용만 지웁니다. (표의 선은 그대로 남습니다)\n"
+        "    스캔본(그림)은 글자로 지울 수 없어서 그 범위를 흰색으로 덮습니다.\n"
+        "\n"
+        "■ 알아두기\n"
+        "  · 계속 다른 칸을 클릭하거나 끌어서 이어서 넣을 수 있습니다.  Esc = 글자수정 도구로 돌아감\n"
+        "  · 잘못 넣었으면 Ctrl+Z 로 되돌립니다.\n"
+        "  · 입력칸(양식)이 들어 있는 PDF는 [페이지 → 양식 입력칸 채우기] 가 더 편합니다.")
+
+    def cell_help(self, manual=True):
+        if getattr(self, "_cell_help", None) and self._cell_help.winfo_exists():
+            self._cell_help.lift()
+            return
+        dlg = self._cell_help = Popup(self.root)
+        dlg.title("칸글자 도구 설명")
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        frm = ttk.Frame(dlg, padding=12)
+        frm.pack()
+        tx = tk.Text(frm, width=78, height=19, wrap="word", font=("맑은 고딕", 10), relief="solid", bd=1, padx=8, pady=6)
+        tx.insert("1.0", PageTools.CELL_HELP)
+        tx.configure(state="disabled")
+        tx.pack()
+        keep = tk.BooleanVar(value=bool(self.conf["prefs"].get("cell_help_seen")))
+        bt = ttk.Frame(frm)
+        bt.pack(fill="x", pady=(8, 0))
+
+        def close():
+            if keep.get() != bool(self.conf["prefs"].get("cell_help_seen")):
+                self.conf["prefs"]["cell_help_seen"] = bool(keep.get())       # 체크하면 다음부터 자동으로 열지 않음
+                try:
+                    save_conf(self.conf)
+                except Exception:
+                    pass
+            dlg.destroy()
+        ttk.Checkbutton(bt, text="이 도구를 고를 때 설명 창 자동으로 열지 않기", variable=keep).pack(side="left")
+        ttk.Button(bt, text="닫기", command=close).pack(side="right")
+        dlg.protocol("WM_DELETE_WINDOW", close)
+        dlg.bind("<Escape>", lambda e: close())
+
     def start_free_text(self):
         """칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 정렬해서 넣음 (기존 내용 지우기 선택 가능)"""
         if not self._pt_need_doc():
@@ -4206,7 +4264,7 @@ class PageTools:
             if messagebox.askyesno(APP, "이 PDF에는 입력칸으로 만들어 둔 곳이 없어서 목록으로 채울 수 없습니다.\n"
                                    "(한글·워드에서 PDF로 바꾼 서류나 스캔한 서류가 보통 그렇습니다)\n\n"
                                    "대신 쪽 위의 빈 칸을 직접 클릭해서 글자를 써 넣을까요?"):
-                self.start_free_text()
+                self.pick_tool("cell")
             return
         dlg = Popup(self.root)
         dlg.title(f"양식 입력칸 채우기 — {len(fields)}칸")
@@ -4778,7 +4836,7 @@ class App(PageTools):
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
         pm.add_command(label="양식 입력칸 채우기...", command=self.form_dialog)
-        pm.add_command(label="칸에 글자 넣기 (칸 클릭 · 범위 끌기, 정렬·기존 내용 지우기)...", command=self.start_free_text)
+        pm.add_command(label="칸에 글자 넣기 (칸 클릭 · 범위 끌기, 정렬·기존 내용 지우기)", command=lambda: self.pick_tool("cell"))
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
@@ -4868,9 +4926,11 @@ class App(PageTools):
         self.toolarea.pack(in_=bar, side="left", padx=(6, 0))
         self._fit_job = None
         self.toolbtns = ttk.Frame(self.toolarea)
-        short = {"edit": "수정", "mark": "색칠", "hide": "감추기", "shape": "도형", "memo": "메모",
+        short = {"edit": "수정", "cell": "칸글자", "mark": "색칠", "hide": "감추기", "shape": "도형", "memo": "메모",
                  "erase": "지우개", "capture": "캡쳐"}
-        tips = {"edit": "글자 수정 — 글자를 클릭 (Esc)", "mark": "색칠 — 글자 클릭 또는 영역 끌기",
+        tips = {"edit": "글자 수정 — 글자를 클릭 (Esc)",
+                "cell": "칸에 글자 넣기 — 칸을 클릭하거나 범위를 끌어서 지정 · 정렬 · 기존 내용 지우고 쓰기",
+                "mark": "색칠 — 글자 클릭 또는 영역 끌기",
                 "hide": "감추기 — 아래 내용을 지우고 덮기", "shape": "도형 — 사각형·원·선·화살표 (Shift: 정사각형·정원)",
                 "memo": "메모 붙이기 (오른쪽에 펼쳐 보임)", "erase": "색칠·도형·메모 지우기",
                 "capture": "영역 캡쳐 → 클립보드 (Ctrl+Shift+C)"}
@@ -4897,6 +4957,11 @@ class App(PageTools):
             Tooltip(qb, tip)
         self.optbox = ttk.Frame(self.toolarea)
         self.opt = {k: ttk.Frame(self.optbox) for k, _ in TOOLS}
+
+        cf = self.opt["cell"]
+        ttk.Label(cf, text="칸을 클릭 · 또는 범위를 끌어서 지정 → 글자 정렬해서 넣기 (기존 내용 지우기 가능)",
+                  foreground="#1a5fb4").pack(side="left", padx=(8, 4))
+        ttk.Button(cf, text="자세한 설명", width=10, command=lambda: self.cell_help(True)).pack(side="left")
 
         def color_opts(f, current, quick, setter, tip):
             sw = tk.Label(f, width=2, bg=current, relief="groove", cursor="hand2")
@@ -7352,6 +7417,8 @@ class App(PageTools):
             if self.mode.get() in TOOL_LABEL:
                 self._last_tool = self.mode.get()
             self.mode.set("")                    # 뷰어 모드에서는 눌린 도구 없음
+            self.rect_hook = self.click_hook = self._rh = None
+            self.cv.delete("sel")
             self.optbox.pack_forget()
             self.status.set("뷰어 모드: 끌어서 글자 선택 (Ctrl+C 복사 · Ctrl+B 북마크) · 휠 버튼으로 끌면 화면 이동 · "
                             "고치려면 [✎ 편집] (F4)")
@@ -7368,6 +7435,7 @@ class App(PageTools):
             self.set_app_mode()
             return
         tips = {"edit": "글자를 클릭하면 수정합니다.",
+                "cell": "칸에 글자 넣기: 칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 넣습니다. (자세한 설명 버튼 · Esc = 글자수정으로)",
                 "mark": "글자를 클릭하거나 영역을 끌어서 색칠합니다.",
                 "hide": "글자를 클릭하거나 영역을 끌어서 감춥니다. (아래 내용은 실제로 지워집니다)",
                 "shape": "끌어서 도형을 그립니다. (Shift: 정사각형·정원·45° 선)",
@@ -7377,6 +7445,19 @@ class App(PageTools):
         m = self.mode.get()
         if m not in TOOL_LABEL:
             return
+        if m != "cell" and getattr(self, "rect_hook", None):          # 칸글자 도구에서 다른 도구로 바꾸면 범위 지정 끝
+            self.rect_hook = None
+            self.click_hook = None
+            self._rh = None
+            self.cv.delete("sel")
+            try:
+                self.cv.configure(cursor="")
+            except Exception:
+                pass
+        if m == "cell" and not getattr(self, "rect_hook", None):
+            self.start_free_text()
+            if not quiet and not self.conf["prefs"].get("cell_help_seen"):
+                self.root.after(150, lambda: self.cell_help(False))      # 처음 고를 때 자세한 설명을 한 번 보여 줌
         if not quiet:
             self.status.set(tips[m])
         self.cv.delete("hl")
