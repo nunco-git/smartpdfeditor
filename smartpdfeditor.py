@@ -252,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.79"
+APP_VER = "1.0.80"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3062,7 +3062,7 @@ class SearchPanel(ttk.Frame):
 
 # ───────────────────────── 앱 ─────────────────────────
 class PageTools:
-    """쪽 번호·머리글/바닥글 · 워터마크 · 도장/서명 · 쪽 정리(순서·삭제·복제·끼워 넣기) · 양식 입력칸 채우기"""
+    """쪽 번호·머리글/바닥글 · 워터마크 · 도장/서명 · 쪽 정리(순서·삭제·복제·끼워 넣기)"""
 
     HF_COLORS = {"검정": (0, 0, 0), "진회색": (0.3, 0.3, 0.3), "회색": (0.55, 0.55, 0.55), "빨강": (0.85, 0.1, 0.1),
                  "파랑": (0.1, 0.3, 0.85), "초록": (0.1, 0.55, 0.2)}
@@ -4228,145 +4228,6 @@ class PageTools:
         del recs[:-200]
         self._pt_finish([p], "칸에 넣었습니다. 글자를 다시 클릭하면 내용·정렬을 고칠 수 있습니다. (Ctrl+Z 되돌리기)")
 
-    def start_field_click(self):
-        """입력칸이 있는 PDF: 쪽에서 칸을 직접 클릭해 값을 넣음"""
-        def hook(p, pt):
-            page = self.doc[p]
-            hit = None
-            for w in (page.widgets() or []):
-                rr = fitz.Rect(w.rect)
-                rr.x0 -= 2; rr.y0 -= 2; rr.x1 += 2; rr.y1 += 2
-                if rr.contains(pt) and w.field_type_string not in ("Signature", "Button"):
-                    hit = w
-                    break
-            if hit is None:
-                self.status.set("여기는 입력칸이 아닙니다. 입력칸(칸 모양)을 클릭하세요. (Esc = 끝내기)")
-                return
-            t = hit.field_type_string
-            name = hit.field_name or "입력칸"
-            if t == "CheckBox":
-                value = "Off" if hit.field_value not in ("Off", "", None) else hit.on_state()
-            elif t == "RadioButton":
-                value = hit.on_state()
-            else:
-                ch = list(hit.choice_values or []) if t in ("ComboBox", "ListBox") else []
-                prompt = name + (("\n선택지: " + " / ".join(map(str, ch[:12]))) if ch else "")
-                value = _ask_text(self.root, "입력", prompt, hit.field_value or "", False)
-                if value is None:
-                    return
-            self.push_undo()
-            hit.field_value = value
-            hit.update()
-            self._pt_finish([p], f"'{name}' 칸을 채웠습니다. 다른 칸도 클릭하세요. (Esc = 끝내기)")
-        self.set_click_hook(hook, "입력칸을 클릭하면 값을 넣을 수 있습니다. (Esc = 끝내기)")
-
-    # ───────── 9. 양식 입력칸 채우기 ─────────
-    def form_dialog(self):
-        if not self._pt_need_doc():
-            return
-        fields = []
-        try:
-            for pi in range(len(self.doc)):
-                for w in (self.doc[pi].widgets() or []):
-                    if w.field_type in (fitz.PDF_WIDGET_TYPE_BUTTON,) and w.field_type_string == "Button":
-                        continue
-                    if w.field_type_string in ("Signature",):
-                        continue
-                    fields.append((pi, w.xref, w.field_name or "", w.field_type_string, w.field_value,
-                                   list(w.choice_values or []) if w.field_type_string in ("ComboBox", "ListBox") else [],
-                                   w.on_state() if w.field_type_string in ("CheckBox", "RadioButton") else None))
-        except Exception as ex:
-            messagebox.showwarning(APP, f"입력칸을 읽을 수 없습니다.\n{ex}")
-            return
-        if not fields:
-            if messagebox.askyesno(APP, "이 PDF에는 입력칸으로 만들어 둔 곳이 없어서 목록으로 채울 수 없습니다.\n"
-                                   "(한글·워드에서 PDF로 바꾼 서류나 스캔한 서류가 보통 그렇습니다)\n\n"
-                                   "대신 쪽 위의 빈 칸을 직접 클릭해서 글자를 써 넣을까요?"):
-                self.pick_tool("edit")
-                self.status.set("글자수정 도구: 빈 칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 넣습니다.")
-            return
-        dlg = Popup(self.root)
-        dlg.title(f"양식 입력칸 채우기 — {len(fields)}칸")
-        dlg.transient(self.root)
-        dlg.geometry("720x560")
-        hd = ttk.Frame(dlg)
-        hd.pack(fill="x", padx=10, pady=(8, 2))
-        ttk.Label(hd, text="값을 쓰고 [적용] 을 누르세요. 이름을 누르면 그 쪽으로 이동합니다. (체크칸은 눌러서 선택)",
-                  foreground="#555").pack(side="left")
-        ttk.Button(hd, text="쪽에서 칸을 직접 클릭해 입력", command=lambda: (res.__setitem__("click", True), dlg.destroy())).pack(side="right")
-        host = ttk.Frame(dlg)
-        host.pack(fill="both", expand=True, padx=8)
-        cv = tk.Canvas(host, highlightthickness=0)
-        vs = ttk.Scrollbar(host, orient="vertical", command=cv.yview)
-        inner = ttk.Frame(cv)
-        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
-        cv.create_window((0, 0), window=inner, anchor="nw")
-        cv.configure(yscrollcommand=vs.set)
-        cv.pack(side="left", fill="both", expand=True)
-        vs.pack(side="left", fill="y")
-        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
-        inner.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
-        rows = []
-        res = {"ok": False}
-        for r_, (pi, xr, name, ftype, val, choices, on) in enumerate(fields):
-            lab = tk.Label(inner, text=f"{pi + 1}쪽  {name[:34]}", anchor="w", width=42, cursor="hand2", fg="#1565c0")
-            lab.grid(row=r_, column=0, sticky="w", padx=(0, 6), pady=1)
-            lab.bind("<Button-1>", lambda e, p=pi: (self.goto(p), None))
-            if ftype in ("CheckBox", "RadioButton"):
-                v = tk.BooleanVar(value=(val not in ("Off", "", None, False)))
-                ttk.Checkbutton(inner, variable=v, text="선택" + (" (라디오)" if ftype == "RadioButton" else "")).grid(row=r_, column=1, sticky="w")
-            elif choices:
-                v = tk.StringVar(value=val or "")
-                ttk.Combobox(inner, textvariable=v, values=choices, width=28).grid(row=r_, column=1, sticky="w")
-            else:
-                v = tk.StringVar(value=val or "")
-                ttk.Entry(inner, textvariable=v, width=32).grid(row=r_, column=1, sticky="w")
-            rows.append((pi, xr, name, ftype, val, on, v))
-        def ok():
-            res["ok"] = True
-            dlg.destroy()
-        bt = ttk.Frame(dlg, padding=8)
-        bt.pack(fill="x")
-        ttk.Button(bt, text="취소", command=dlg.destroy).pack(side="right")
-        ttk.Button(bt, text="적용", command=ok).pack(side="right", padx=4)
-        dlg.bind("<Escape>", lambda e: dlg.destroy())
-        dlg.grab_set()
-        dlg.wait_window()
-        if res.get("click"):
-            self.start_field_click()
-            return
-        if not res["ok"]:
-            return
-        changes = []
-        for pi, xr, name, ftype, val, on, v in rows:
-            if ftype in ("CheckBox", "RadioButton"):
-                want = on if v.get() else "Off"
-                if str(want) != str(val if val not in (None, "") else "Off"):
-                    changes.append((pi, xr, ftype, want))
-            else:
-                if (v.get() or "") != (val or ""):
-                    changes.append((pi, xr, ftype, v.get()))
-        if not changes:
-            self.status.set("바뀐 입력칸이 없습니다.")
-            return
-        self.push_undo()
-        done, pages = 0, set()
-        for pi, xr, ftype, value in changes:
-            try:
-                for w in self.doc[pi].widgets():
-                    if w.xref == xr:
-                        if ftype == "RadioButton" and value == "Off":
-                            w.field_value = "Off"
-                        else:
-                            w.field_value = value
-                        w.update()
-                        done += 1
-                        pages.add(pi)
-                        break
-            except Exception:
-                continue
-        self._pt_finish(sorted(pages), f"{done}칸을 채웠습니다. (Ctrl+Z 되돌리기, Ctrl+S 저장)")
-
 
 class App(PageTools):
     def __init__(self, root, files=(), listen=True):
@@ -4854,7 +4715,6 @@ class App(PageTools):
         pm.add_command(label="쪽 번호 · 머리글/바닥글 넣기...", command=self.headfoot_dialog)
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
-        pm.add_command(label="양식 입력칸 채우기...", command=self.form_dialog)
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
