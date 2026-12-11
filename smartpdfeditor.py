@@ -252,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.77"
+APP_VER = "1.0.78"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4775,7 +4775,7 @@ class App(PageTools):
 
         tm = tk.Menu(mb, tearoff=0)
         for k, t in TOOLS:
-            tm.add_radiobutton(label=t[2:], value=k, variable=self.mode, command=self.on_mode,
+            tm.add_radiobutton(label=t[2:], value=k, variable=self.mode, command=self.on_tool_click,
                                image=self.menu_icon("t_" + k), compound="left",
                                accelerator={"edit": "Esc", "capture": "Ctrl+Shift+C"}.get(k, ""))
         tm.add_separator()
@@ -4943,7 +4943,7 @@ class App(PageTools):
         self.tool_rbs = {}
         for k, _ in TOOLS:
             rb = ttk.Radiobutton(self.toolbtns, text=short[k], value=k, variable=self.mode, style="Toolbutton",
-                                 compound="image", command=self.on_mode)
+                                 compound="image", command=self.on_tool_click)
             self.set_icon(rb, "t_" + k, "top")
             rb.pack(side="left", padx=0)
             Tooltip(rb, tips[k])
@@ -7429,6 +7429,69 @@ class App(PageTools):
                 self.mode.set(self._last_tool)
             self.optbox.pack(side="left", before=self.quick)      # 펼침메뉴는 용량줄이기 왼쪽
             self.on_mode()
+
+    EDIT_HELP = (
+        "✎ 글자수정 사용 안내\n"
+        "\n"
+        "① 기존 PDF 내용 수정\n"
+        "    글자를 클릭 → 새 글자를 입력 → Enter.   (Shift+클릭 = 문단 전체를 한 번에 수정)\n"
+        "\n"
+        "② 빈칸 클릭해서 입력\n"
+        "    글자가 없는 칸을 클릭하면 그 칸을 찾아, 글자를 왼쪽·가운데·오른쪽 정렬로 넣습니다.\n"
+        "\n"
+        "③ 범위를 선택해서 입력\n"
+        "    글자가 없는 곳에서 마우스를 끌어 범위를 정하면 그 범위에 넣습니다.\n"
+        "    (선이 없는 서류·스캔본용 · 범위 안의 기존 내용을 지우고 쓸 수 있습니다)\n"
+        "\n"
+        "④ 넣은 글자 다시 고치기\n"
+        "    넣은 글자를 다시 클릭하면 내용·정렬을 고치는 창이 열립니다.\n"
+        "    (Ctrl+클릭 = 칸 안의 다른 글자도 같은 창으로)\n"
+        "\n"
+        "Ctrl+Z 되돌리기 · Esc 글자수정 도구로 돌아오기")
+
+    def on_tool_click(self):
+        """도구 버튼·메뉴를 눌렀을 때 (Esc 등으로 돌아올 때는 해당 없음)"""
+        self.on_mode()
+        if self.mode.get() == "edit" and self.app_mode.get() == "edit" and not self.conf["prefs"].get("edit_help_hide"):
+            self.root.after(120, self.edit_help)
+
+    def edit_help(self):
+        if getattr(self, "_edit_help", None) and self._edit_help.winfo_exists():
+            self._edit_help.lift()
+            return
+        dlg = self._edit_help = Popup(self.root)
+        dlg.title("글자수정 사용 안내")
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        frm = ttk.Frame(dlg, padding=12)
+        frm.pack()
+        tx = tk.Text(frm, width=72, height=17, wrap="word", font=("맑은 고딕", 10), relief="solid", bd=1, padx=8, pady=6)
+        tx.insert("1.0", self.EDIT_HELP)
+        tx.tag_add("head", "1.0", "1.end")
+        tx.tag_configure("head", font=("맑은 고딕", 11, "bold"))
+        for i, line in enumerate(self.EDIT_HELP.split("\n"), start=1):
+            if line[:1] in "①②③④":
+                tx.tag_add("sub", f"{i}.0", f"{i}.end")
+        tx.tag_configure("sub", font=("맑은 고딕", 10, "bold"), foreground="#1a5fb4")
+        tx.configure(state="disabled")
+        tx.pack()
+        hide = tk.BooleanVar(value=bool(self.conf["prefs"].get("edit_help_hide")))
+        bt = ttk.Frame(frm)
+        bt.pack(fill="x", pady=(8, 0))
+
+        def close():
+            if hide.get() != bool(self.conf["prefs"].get("edit_help_hide")):
+                self.conf["prefs"]["edit_help_hide"] = bool(hide.get())
+                try:
+                    save_conf(self.conf)
+                except Exception:
+                    pass
+            dlg.destroy()
+        ttk.Checkbutton(bt, text="다음부터 이 안내 창을 열지 않기", variable=hide).pack(side="left")
+        ttk.Button(bt, text="닫기", command=close).pack(side="right")
+        dlg.protocol("WM_DELETE_WINDOW", close)
+        dlg.bind("<Escape>", lambda e: close())
+        dlg.bind("<Return>", lambda e: close())
 
     def on_mode(self, quiet=False):
         if not quiet and self.app_mode.get() != "edit":   # 도구를 고르면 편집 모드로
