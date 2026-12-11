@@ -28,6 +28,7 @@
 필요: pip install pymupdf
 exe:  smartpdfeditor_build.bat 실행 → smartpdfeditor.exe
 """
+import io
 import math
 import os
 import sys
@@ -251,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.71"
+APP_VER = "1.0.72"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3055,7 +3056,944 @@ class SearchPanel(ttk.Frame):
 
 
 # ───────────────────────── 앱 ─────────────────────────
-class App:
+class PageTools:
+    """쪽 번호·머리글/바닥글 · 워터마크 · 도장/서명 · 쪽 정리(순서·삭제·복제·끼워 넣기) · 양식 입력칸 채우기"""
+
+    HF_COLORS = {"검정": (0, 0, 0), "진회색": (0.3, 0.3, 0.3), "회색": (0.55, 0.55, 0.55), "빨강": (0.85, 0.1, 0.1),
+                 "파랑": (0.1, 0.3, 0.85), "초록": (0.1, 0.55, 0.2)}
+
+    # ───────── 공통 ─────────
+    def _pt_need_doc(self):
+        if not self.doc:
+            messagebox.showinfo(APP, "먼저 PDF 파일을 열어주세요.")
+            return False
+        return True
+
+    def _pt_font(self, text):
+        """글자에 한글 등이 없으면 내장 영문 글꼴(파일 크기 안 늘어남), 있으면 한글 글꼴"""
+        if all(ord(c) < 256 for c in text):
+            return "helv", None, fitz.Font("helv")
+        return get_font(False)
+
+    def _pt_text(self, page, text, anchor, align, size, color, opacity=1.0, angle=0.0, overlay=True):
+        """보이는 쪽(회전 적용) 좌표 anchor=(x, 글자 밑줄 y) 에 글자를 씀. angle = 눈에 보이는 반시계 각도.
+        align: 0 왼쪽 / 0.5 가운데 / 1 오른쪽 기준"""
+        fname, fpath, fobj = self._pt_font(text)
+        w = fobj.text_length(text, fontsize=size)
+        th = math.radians(angle)
+        ux, uy = math.cos(th), -math.sin(th)                       # 화면 y는 아래로 늘어남
+        sx, sy = anchor[0] - ux * w * align, anchor[1] - uy * w * align
+        pu = fitz.Point(sx, sy) * page.derotation_matrix            # 회전 0 기준 좌표
+        kw = dict(fontsize=size, fontname=fname, color=color, overlay=overlay)
+        if fpath:
+            kw["fontfile"] = fpath
+        if opacity < 0.999:
+            kw["fill_opacity"] = opacity
+        deg = (angle + page.rotation) % 360
+        if deg:
+            kw["morph"] = (pu, fitz.Matrix(deg))
+        page.insert_text(pu, text, **kw)
+
+    def _pt_finish(self, pages, msg):
+        self.dirty = True
+        for c in (self.items_cache, self.words_cache, self.annot_cache):
+            c.clear()
+        self.refresh_pages(pages)
+        self.status.set(msg)
+
+    @staticmethod
+    def _pt_color_row(frm, label, var, row):
+        ttk.Label(frm, text=label).grid(row=row, column=0, sticky="w", pady=2)
+        cb = ttk.Combobox(frm, textvariable=var, values=list(PageTools.HF_COLORS), width=8, state="readonly")
+        cb.grid(row=row, column=1, sticky="w", pady=2)
+
+    # ───────── 1. 쪽 번호 · 머리글/바닥글 ─────────
+    def headfoot_dialog(self):
+        if not self._pt_need_doc():
+            return
+        dlg = Popup(self.root)
+        dlg.title("쪽 번호 · 머리글/바닥글 넣기")
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        frm = ttk.Frame(dlg, padding=10)
+        frm.pack()
+        ttk.Label(frm, text="넣을 글  ( {n}=쪽 번호  {t}=전체 쪽 수  {파일}=파일 이름  {날짜}=오늘 )",
+                  foreground="#555").grid(row=0, column=0, columnspan=4, sticky="w")
+        vars_ = {}
+        rows = (("바닥글", "bottom"), ("머리글", "top"))
+        for r_, (nm, key) in enumerate(rows, start=1):
+            ttk.Label(frm, text=nm, font=("맑은 고딕", 9, "bold")).grid(row=r_ * 2 - 1, column=0, sticky="w", pady=(6, 0))
+            for c_, (pos, lab) in enumerate((("l", "왼쪽"), ("c", "가운데"), ("r", "오른쪽")), start=1):
+                v = tk.StringVar(value="- {n} -" if (key, pos) == ("bottom", "c") else "")
+                vars_[(key, pos)] = v
+                f = ttk.Frame(frm)
+                f.grid(row=r_ * 2, column=c_ - 1, sticky="w", padx=(0, 6))
+                ttk.Label(f, text=lab, foreground="#666").pack(anchor="w")
+                ttk.Entry(f, textvariable=v, width=16).pack()
+        o = ttk.Frame(frm)
+        o.grid(row=5, column=0, columnspan=4, sticky="w", pady=(10, 0))
+        size_v, start_v, pages_v, mm_v, col_v = tk.StringVar(value="10"), tk.StringVar(value="1"), tk.StringVar(), \
+            tk.StringVar(value="12"), tk.StringVar(value="검정")
+        ttk.Label(o, text="글자 크기").grid(row=0, column=0, sticky="w")
+        ttk.Entry(o, textvariable=size_v, width=5).grid(row=0, column=1, sticky="w", padx=(4, 14))
+        ttk.Label(o, text="가장자리에서 (mm)").grid(row=0, column=2, sticky="w")
+        ttk.Entry(o, textvariable=mm_v, width=5).grid(row=0, column=3, sticky="w", padx=(4, 14))
+        PageTools._pt_color_row(o, "색", col_v, 1)
+        ttk.Label(o, text="시작 번호").grid(row=1, column=2, sticky="w")
+        ttk.Entry(o, textvariable=start_v, width=5).grid(row=1, column=3, sticky="w", padx=(4, 0))
+        ttk.Label(o, text="넣을 쪽").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Entry(o, textvariable=pages_v, width=22).grid(row=2, column=1, columnspan=3, sticky="w", padx=(4, 0))
+        ttk.Label(frm, text="넣을 쪽을 비우면 전체 · 예) 2-  (2쪽부터 끝까지, 이 쪽이 시작 번호가 됨) · 3, 5, 8-10",
+                  foreground="#666").grid(row=6, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        pv = ttk.Label(frm, text="", foreground="#1a5fb4")
+        pv.grid(row=7, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        sample = ttk.Frame(frm)
+        sample.grid(row=8, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        for t_ in ("- {n} -", "{n}", "{n} / {t}", "제 {n} 쪽", "{파일}  {n}/{t}"):
+            ttk.Button(sample, text=t_, width=10,
+                       command=lambda t=t_: [vars_[("bottom", "l")].set(""), vars_[("bottom", "r")].set(""),
+                                             vars_[("bottom", "c")].set(t)]).pack(side="left", padx=(0, 3))
+
+        def get_pages():
+            s = pages_v.get().strip()
+            return parse_pages(s, len(self.doc)) if s else list(range(len(self.doc)))
+
+        def fmt(t, n, total):
+            return (t.replace("{n}", str(n)).replace("{t}", str(total))
+                    .replace("{파일}", os.path.splitext(os.path.basename(self.path or ""))[0])
+                    .replace("{날짜}", datetime.date.today().strftime("%Y-%m-%d")))
+
+        def upd(*_):
+            try:
+                pg = get_pages()
+                n0 = int(start_v.get() or 1)
+                txt = "  |  ".join(fmt(v.get(), n0, len(self.doc)) for (k, p), v in vars_.items() if v.get().strip())
+                pv.config(text=f"예) 첫 쪽: {txt}" if txt else "넣을 글을 입력하세요.")
+            except Exception:
+                pv.config(text="")
+        for v in list(vars_.values()) + [start_v, pages_v]:
+            v.trace_add("write", upd)
+        upd()
+
+        def ok():
+            try:
+                pages = get_pages()
+                size = float(size_v.get())
+                mm = float(mm_v.get())
+                n0 = int(start_v.get() or 1)
+            except ValueError as ex:
+                messagebox.showwarning(APP, str(ex) if "쪽" in str(ex) else "숫자를 확인해주세요.", parent=dlg)
+                return
+            texts = {k: v.get() for k, v in vars_.items() if v.get().strip()}
+            if not texts:
+                messagebox.showwarning(APP, "넣을 글을 입력해주세요.", parent=dlg)
+                return
+            dlg.destroy()
+            col = PageTools.HF_COLORS.get(col_v.get(), (0, 0, 0))
+            self.push_undo()
+            total = len(self.doc)
+            margin = mm * 72 / 25.4
+            for k, idx in enumerate(sorted(pages)):
+                page = self.doc[idx]
+                n = n0 + (idx - min(pages)) if pages_v.get().strip() else idx + n0
+                rr = page.rect
+                for (key, pos), t in texts.items():
+                    s = fmt(t, n, total)
+                    y = margin + size * 0.8 if key == "top" else rr.height - margin
+                    x, al = {"l": (margin, 0), "c": (rr.width / 2, 0.5), "r": (rr.width - margin, 1)}[pos]
+                    self._pt_text(page, s, (x, y), al, size, col)
+            self._pt_finish(pages, f"{len(pages)}쪽에 넣었습니다. (Ctrl+Z 되돌리기)")
+        b = ttk.Frame(frm)
+        b.grid(row=9, column=0, columnspan=4, sticky="e", pady=(10, 0))
+        ttk.Button(b, text="취소", command=dlg.destroy).pack(side="right")
+        ttk.Button(b, text="넣기", command=ok).pack(side="right", padx=4)
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+
+    # ───────── 3. 워터마크 ─────────
+    def watermark_dialog(self):
+        if not self._pt_need_doc():
+            return
+        dlg = Popup(self.root)
+        dlg.title("워터마크 넣기")
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        frm = ttk.Frame(dlg, padding=10)
+        frm.pack()
+        text_v, size_v, ang_v, op_v, col_v = tk.StringVar(value="사본"), tk.StringVar(value="자동"), \
+            tk.StringVar(value="45"), tk.StringVar(value="25"), tk.StringVar(value="회색")
+        pages_v, tile_v, over_v, img_v, imgw_v = tk.StringVar(), tk.BooleanVar(value=False), tk.StringVar(value="위"), \
+            tk.StringVar(), tk.StringVar(value="50")
+        r = 0
+        ttk.Label(frm, text="글자").grid(row=r, column=0, sticky="w")
+        ttk.Entry(frm, textvariable=text_v, width=26).grid(row=r, column=1, columnspan=3, sticky="w", pady=2)
+        r += 1
+        ttk.Label(frm, text="글자 크기").grid(row=r, column=0, sticky="w")
+        ttk.Combobox(frm, textvariable=size_v, values=["자동", "30", "50", "80", "120"], width=7).grid(row=r, column=1, sticky="w")
+        ttk.Label(frm, text="기울기(도)").grid(row=r, column=2, sticky="e", padx=(10, 4))
+        ttk.Combobox(frm, textvariable=ang_v, values=["0", "30", "45", "60", "90"], width=5).grid(row=r, column=3, sticky="w")
+        r += 1
+        PageTools._pt_color_row(frm, "색", col_v, r)
+        ttk.Label(frm, text="진하기(%)").grid(row=r, column=2, sticky="e", padx=(10, 4))
+        ttk.Spinbox(frm, textvariable=op_v, from_=5, to=100, increment=5, width=5).grid(row=r, column=3, sticky="w")
+        r += 1
+        ttk.Checkbutton(frm, text="바둑판처럼 여러 개 반복", variable=tile_v).grid(row=r, column=0, columnspan=2, sticky="w")
+        f_ = ttk.Frame(frm)
+        f_.grid(row=r, column=2, columnspan=2, sticky="e")
+        ttk.Label(f_, text="본문").pack(side="left")
+        ttk.Radiobutton(f_, text="위에", value="위", variable=over_v).pack(side="left")
+        ttk.Radiobutton(f_, text="아래에", value="아래", variable=over_v).pack(side="left")
+        r += 1
+        ttk.Separator(frm).grid(row=r, column=0, columnspan=4, sticky="ew", pady=6)
+        r += 1
+        ttk.Label(frm, text="그림(로고)").grid(row=r, column=0, sticky="w")
+        ttk.Entry(frm, textvariable=img_v, width=26).grid(row=r, column=1, columnspan=2, sticky="w")
+
+        def pick_img():
+            fp = filedialog.askopenfilename(parent=dlg, filetypes=[("그림", "*.png *.jpg *.jpeg *.bmp *.gif"), ("모든 파일", "*.*")])
+            if fp:
+                img_v.set(fp)
+        ttk.Button(frm, text="찾기", width=5, command=pick_img).grid(row=r, column=3, sticky="w", padx=(4, 0))
+        r += 1
+        ttk.Label(frm, text="그림 너비(쪽 너비의 %)").grid(row=r, column=0, columnspan=2, sticky="w")
+        ttk.Spinbox(frm, textvariable=imgw_v, from_=5, to=100, increment=5, width=5).grid(row=r, column=2, sticky="w")
+        r += 1
+        ttk.Label(frm, text="넣을 쪽").grid(row=r, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(frm, textvariable=pages_v, width=26).grid(row=r, column=1, columnspan=3, sticky="w", pady=(8, 0))
+        r += 1
+        ttk.Label(frm, text="쪽을 비우면 전체 · 글자와 그림 중 입력한 것만 넣어요. (글자·그림 둘 다 가능)",
+                  foreground="#666").grid(row=r, column=0, columnspan=4, sticky="w")
+
+        def ok():
+            txt = text_v.get().strip()
+            img = img_v.get().strip()
+            if not txt and not img:
+                messagebox.showwarning(APP, "글자나 그림 중 하나는 입력해주세요.", parent=dlg)
+                return
+            try:
+                s = pages_v.get().strip()
+                pages = parse_pages(s, len(self.doc)) if s else list(range(len(self.doc)))
+                ang = float(ang_v.get() or 0)
+                opac = max(0.05, min(1.0, float(op_v.get()) / 100))
+                size = None if size_v.get().strip() in ("", "자동") else float(size_v.get())
+                imgw = max(5, min(100, float(imgw_v.get()))) / 100
+            except ValueError as ex:
+                messagebox.showwarning(APP, str(ex) if "쪽" in str(ex) else "숫자를 확인해주세요.", parent=dlg)
+                return
+            png = None
+            if img:
+                try:
+                    png = self._pt_png(img, opac)
+                except Exception as ex:
+                    messagebox.showwarning(APP, f"그림을 읽을 수 없습니다.\n{ex}", parent=dlg)
+                    return
+            dlg.destroy()
+            col = PageTools.HF_COLORS.get(col_v.get(), (0.55, 0.55, 0.55))
+            self.push_undo()
+            over = over_v.get() == "위"
+            for idx in pages:
+                page = self.doc[idx]
+                rr = page.rect
+                if txt:
+                    self._pt_watermark_text(page, txt, size, col, opac, ang, tile_v.get(), over)
+                if png:
+                    wpt = rr.width * imgw
+                    im = fitz.Pixmap(png)
+                    hpt = wpt * im.height / max(1, im.width)
+                    cx, cy = rr.width / 2, rr.height / 2
+                    self._pt_image(page, png, (cx, cy), wpt, hpt, over)
+            self._pt_finish(pages, f"{len(pages)}쪽에 워터마크를 넣었습니다. (Ctrl+Z 되돌리기)")
+        b = ttk.Frame(frm)
+        b.grid(row=r + 1, column=0, columnspan=4, sticky="e", pady=(10, 0))
+        ttk.Button(b, text="취소", command=dlg.destroy).pack(side="right")
+        ttk.Button(b, text="넣기", command=ok).pack(side="right", padx=4)
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+
+    def _pt_watermark_text(self, page, txt, size, col, opac, ang, tile, over):
+        rr = page.rect
+        fname, fpath, fobj = self._pt_font(txt)
+        if size is None:                                           # 쪽 크기에 맞춰 자동
+            span = math.hypot(rr.width, rr.height) * 0.5 if not tile else min(rr.width, rr.height) * 0.4
+            ln = fobj.text_length(txt, fontsize=100) or 1
+            size = max(12, min(200, 100 * span / ln))
+        w = fobj.text_length(txt, fontsize=size)
+        th = math.radians(ang)
+        if not tile:
+            cx, cy = rr.width / 2, rr.height / 2
+            # 글자 가운데가 쪽 가운데에 오도록 시작점 계산
+            ux, uy = math.cos(th), -math.sin(th)
+            vx, vy = -uy, ux                                         # 글자 위쪽 방향
+            sx = cx - ux * w / 2 + vx * size * 0.35
+            sy = cy - uy * w / 2 + vy * size * 0.35
+            self._pt_text(page, txt, (sx + ux * w / 2, sy + uy * w / 2), 0.5, size, col, opac, ang, over)
+            return
+        gx, gy = w * 1.5, size * 4.0
+        ux, uy = math.cos(th), -math.sin(th)
+        n = int(math.hypot(rr.width, rr.height) / min(gx, gy)) + 2
+        cx0, cy0 = rr.width / 2, rr.height / 2
+        for i in range(-n, n + 1):
+            for j in range(-n, n + 1):
+                x = cx0 + i * gx * ux - j * gy * uy
+                y = cy0 + i * gx * uy + j * gy * ux
+                if -w <= x <= rr.width + w and -w <= y <= rr.height + w:
+                    self._pt_text(page, txt, (x, y), 0.5, size, col, opac, ang, over)
+
+    @staticmethod
+    def _pt_png(path, opacity=1.0, white_transparent=False, thr=235):
+        """그림 → PNG 바이트 (진하기 반영, 필요하면 흰 배경을 투명하게, 여백 잘라냄)"""
+        from PIL import Image
+        im = Image.open(path).convert("RGBA")
+        if white_transparent:
+            px = im.load()
+            for y in range(im.height):
+                for x in range(im.width):
+                    r, g, b, a = px[x, y]
+                    if min(r, g, b) >= thr:
+                        px[x, y] = (r, g, b, 0)
+            bb = im.getchannel("A").getbbox()
+            if bb:
+                im = im.crop(bb)
+        if opacity < 0.999:
+            a = im.getchannel("A").point(lambda v: int(v * opacity))
+            im.putalpha(a)
+        bio = io.BytesIO()
+        im.save(bio, "PNG")
+        return bio.getvalue()
+
+    def _pt_image(self, page, png, center, wpt, hpt, overlay=True):
+        """보이는 쪽 좌표의 center 에 wpt×hpt 크기로 그림을 놓음 (회전된 쪽도 똑바로 보이게)"""
+        c = fitz.Point(*center)
+        r_disp = fitz.Rect(c.x - wpt / 2, c.y - hpt / 2, c.x + wpt / 2, c.y + hpt / 2)
+        r_u = r_disp * page.derotation_matrix
+        r_u.normalize()
+        page.insert_image(r_u, stream=png, rotate=page.rotation % 360,
+                          overlay=overlay, keep_proportion=False)
+
+    # ───────── 2. 도장 · 서명 ─────────
+    def stamp_dir(self):
+        d = os.path.join(CONF_DIR, "stamps")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def stamp_files(self):
+        try:
+            return sorted(f for f in os.listdir(self.stamp_dir()) if f.lower().endswith(".png"))
+        except OSError:
+            return []
+
+    def stamp_dialog(self):
+        if not self._pt_need_doc():
+            return
+        dlg = Popup(self.root)
+        dlg.title("도장 · 서명 찍기")
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        frm = ttk.Frame(dlg, padding=10)
+        frm.pack()
+        left = ttk.Frame(frm)
+        left.grid(row=0, column=0, sticky="n")
+        ttk.Label(left, text="등록한 도장·서명").pack(anchor="w")
+        lb = tk.Listbox(left, width=24, height=9, exportselection=False)
+        lb.pack()
+        right = ttk.Frame(frm)
+        right.grid(row=0, column=1, sticky="n", padx=(10, 0))
+        prev = tk.Label(right, bg="#ffffff", relief="solid", bd=1, width=24, height=9)
+        prev.pack()
+        keep = {}
+
+        def refill(sel=None):
+            lb.delete(0, "end")
+            fs = self.stamp_files()
+            for f in fs:
+                lb.insert("end", os.path.splitext(f)[0])
+            if fs:
+                lb.selection_set(fs.index(sel) if sel in fs else 0)
+            show()
+
+        def show(_=None):
+            fs = self.stamp_files()
+            s = lb.curselection()
+            if not s or s[0] >= len(fs):
+                prev.config(image="", text="(등록된 도장이 없습니다)")
+                keep.pop("img", None)
+                return
+            try:
+                im = tk.PhotoImage(file=os.path.join(self.stamp_dir(), fs[s[0]]))
+                k = max(1, -(-max(im.width(), im.height()) // 150))
+                im = im.subsample(k, k)
+                keep["img"] = im
+                prev.config(image=im, text="")
+            except Exception:
+                prev.config(image="", text="미리보기 실패")
+        lb.bind("<<ListboxSelect>>", show)
+
+        def add():
+            fp = filedialog.askopenfilename(parent=dlg, filetypes=[("그림", "*.png *.jpg *.jpeg *.bmp *.gif"), ("모든 파일", "*.*")])
+            if not fp:
+                return
+            white = messagebox.askyesno(APP, "흰 배경을 투명하게 만들까요?\n(스캔한 도장·서명 사진이면 [예] 를 권합니다.\n"
+                                        "이미 배경이 투명한 PNG면 [아니오])", parent=dlg)
+            try:
+                png = self._pt_png(fp, 1.0, white_transparent=white)
+            except Exception as ex:
+                messagebox.showwarning(APP, f"그림을 읽을 수 없습니다.\n{ex}", parent=dlg)
+                return
+            base = re.sub(r'[\\/:*?"<>|]', "_", os.path.splitext(os.path.basename(fp))[0]) or "도장"
+            name, k = base, 2
+            while os.path.exists(os.path.join(self.stamp_dir(), name + ".png")):
+                name, k = f"{base} ({k})", k + 1
+            with open(os.path.join(self.stamp_dir(), name + ".png"), "wb") as f:
+                f.write(png)
+            refill(name + ".png")
+
+        def remove():
+            fs = self.stamp_files()
+            s = lb.curselection()
+            if s and s[0] < len(fs) and messagebox.askyesno(APP, f"'{os.path.splitext(fs[s[0]])[0]}' 을(를) 목록에서 지울까요?", parent=dlg):
+                try:
+                    os.remove(os.path.join(self.stamp_dir(), fs[s[0]]))
+                except OSError:
+                    pass
+                refill()
+        bb = ttk.Frame(left)
+        bb.pack(fill="x", pady=(4, 0))
+        ttk.Button(bb, text="＋ 추가...", command=add).pack(side="left")
+        ttk.Button(bb, text="지우기", command=remove).pack(side="left", padx=4)
+        o = ttk.Frame(frm)
+        o.grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        w_v, same_v, pg_v = tk.StringVar(value="25"), tk.BooleanVar(value=False), tk.StringVar()
+        ttk.Label(o, text="너비 (mm)").grid(row=0, column=0, sticky="w")
+        ttk.Entry(o, textvariable=w_v, width=6).grid(row=0, column=1, sticky="w", padx=(4, 0))
+        ttk.Checkbutton(o, text="다른 쪽에도 같은 위치에 찍기 →", variable=same_v).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        pe = ttk.Entry(o, textvariable=pg_v, width=20)
+        pe.grid(row=1, column=2, sticky="w", padx=(4, 0), pady=(6, 0))
+        ttk.Label(o, text="예) 1-5, 8   ( 비우면 전체 쪽 )", foreground="#666").grid(row=2, column=0, columnspan=3, sticky="w")
+        ttk.Label(frm, text="[찍기 시작] 을 누른 뒤 쪽 위에서 찍을 자리를 클릭하세요. (계속 클릭하면 계속 찍힘 · Esc 로 끝냄)",
+                  foreground="#1a5fb4").grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+        def start():
+            fs = self.stamp_files()
+            s = lb.curselection()
+            if not s or s[0] >= len(fs):
+                messagebox.showinfo(APP, "먼저 [＋ 추가...] 로 도장이나 서명 그림을 등록하세요.", parent=dlg)
+                return
+            try:
+                wmm = float(w_v.get())
+                pages = None
+                if same_v.get():
+                    t = pg_v.get().strip()
+                    pages = parse_pages(t, len(self.doc)) if t else list(range(len(self.doc)))
+            except ValueError as ex:
+                messagebox.showwarning(APP, str(ex) if "쪽" in str(ex) else "숫자를 확인해주세요.", parent=dlg)
+                return
+            with open(os.path.join(self.stamp_dir(), fs[s[0]]), "rb") as f:
+                png = f.read()
+            dlg.destroy()
+            self.start_stamping(png, wmm, pages)
+        b = ttk.Frame(frm)
+        b.grid(row=3, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(b, text="닫기", command=dlg.destroy).pack(side="right")
+        ttk.Button(b, text="찍기 시작", command=start).pack(side="right", padx=4)
+        refill()
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+
+    def start_stamping(self, png, wmm, pages):
+        im = fitz.Pixmap(png)
+        wpt = wmm * 72 / 25.4
+        hpt = wpt * im.height / max(1, im.width)
+
+        def hook(p, pt):
+            if not self.doc:
+                return
+            page = self.doc[p]
+            d = pt * page.rotation_matrix                           # 클릭한 자리를 '보이는 쪽' 좌표로
+            fx, fy = d.x / page.rect.width, d.y / page.rect.height
+            targets = [p] if pages is None else [q for q in pages if q < len(self.doc)]
+            self.push_undo()
+            for q in targets:
+                pg = self.doc[q]
+                rr = pg.rect
+                self._pt_image(pg, png, (fx * rr.width, fy * rr.height), wpt, hpt, True)
+            self._pt_finish(targets, f"{len(targets)}쪽에 찍었습니다. 계속 클릭하면 또 찍히고, Esc 를 누르면 끝납니다. (Ctrl+Z 되돌리기)")
+        self.set_click_hook(hook, "도장 찍기: 찍을 자리를 클릭하세요. (Esc = 끝내기)")
+
+    def set_click_hook(self, fn, msg=""):
+        self.click_hook = fn
+        try:
+            self.cv.configure(cursor="crosshair")
+        except Exception:
+            pass
+        if not getattr(self, "_hook_esc", False):
+            self._hook_esc = True
+            self.root.bind("<Escape>", lambda e: self.end_click_hook(), add="+")
+        if msg:
+            self.status.set(msg)
+
+    def end_click_hook(self):
+        if getattr(self, "click_hook", None):
+            self.click_hook = None
+            try:
+                self.cv.configure(cursor="")
+            except Exception:
+                pass
+            self.status.set("도장 찍기를 끝냈습니다.")
+
+    # ───────── 4. 쪽 정리 ─────────
+    def organize_dialog(self):
+        if not self._pt_need_doc():
+            return
+        doc = self.doc
+        n0 = len(doc)
+        seq = [{"k": "o", "i": i, "rot": 0} for i in range(n0)]       # o 원래 쪽 / d 원래 쪽 복제 / n 다른 파일 쪽 / b 빈 쪽
+        sel = set()
+        dlg = Popup(self.root)
+        dlg.title("쪽 정리 — 순서 바꾸기 · 삭제 · 복제 · 끼워 넣기")
+        dlg.transient(self.root)
+        dlg.geometry("940x640")
+        top = ttk.Frame(dlg, padding=(8, 8, 8, 0))
+        top.pack(fill="x")
+        cvf = ttk.Frame(dlg, padding=8)
+        cvf.pack(fill="both", expand=True)
+        tc = tk.Canvas(cvf, bg="#e4e7ec", highlightthickness=1, highlightbackground="#b8bcc4")
+        vsb = ttk.Scrollbar(cvf, orient="vertical", command=tc.yview)
+        tc.configure(yscrollcommand=vsb.set)
+        tc.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="left", fill="y")
+        info = tk.StringVar()
+        ttk.Label(dlg, textvariable=info, foreground="#555").pack(anchor="w", padx=10)
+        TW, TH = 120, 160
+        CW, CH = TW + 20, TH + 36
+        keep, cache = {}, {}
+        st = {"anchor": None, "drag": None}
+
+        def src_page(e):
+            if e["k"] in ("o", "d"):
+                return doc, e["i"]
+            if e["k"] == "n":
+                return e["doc"], e["i"]
+            return None, None
+
+        def thumb(e):
+            key = (e["k"], e.get("i"), id(e.get("doc")), e["rot"], e.get("w"), e.get("h"))
+            if key in cache:
+                return cache[key]
+            if e["k"] == "b":
+                pm = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, int(TW * 0.75), int(TH * 0.75)), False)
+                pm.set_rect(pm.irect, (255, 255, 255))
+                w_, h_ = e["w"], e["h"]
+                z = min(TW / w_, TH / h_)
+                pm = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, max(8, int(w_ * z)), max(8, int(h_ * z))), False)
+                pm.set_rect(pm.irect, (255, 255, 255))
+                if e["rot"] % 180:
+                    pm = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, pm.height, pm.width), False)
+                    pm.set_rect(pm.irect, (255, 255, 255))
+                img = tk.PhotoImage(data=pm.tobytes("ppm"))
+            else:
+                d, i = src_page(e)
+                pg = d[i]
+                orig = pg.rotation
+                pg.set_rotation((orig + e["rot"]) % 360)
+                try:
+                    r = pg.rect
+                    z = min(TW / max(1, r.width), TH / max(1, r.height))
+                    img = page_photo(pg, z)
+                finally:
+                    pg.set_rotation(orig)
+            if len(cache) > 600:
+                cache.clear()
+            cache[key] = img
+            return img
+
+        def cols():
+            return max(1, tc.winfo_width() // CW)
+
+        def draw():
+            tc.delete("all")
+            keep.clear()
+            c = cols()
+            for k, e in enumerate(seq):
+                r, cc = divmod(k, c)
+                x0, y0 = cc * CW, r * CH
+                cx, cy = x0 + CW / 2, y0 + 8 + TH / 2
+                if k in sel:
+                    tc.create_rectangle(x0 + 3, y0 + 3, x0 + CW - 3, y0 + CH - 3, fill="#bcd6f7", outline="#1a73e8", width=2)
+                try:
+                    img = thumb(e)
+                    keep[k] = img
+                    tc.create_rectangle(cx - img.width() / 2 - 1, cy - img.height() / 2 - 1, cx + img.width() / 2,
+                                        cy + img.height() / 2, outline="#8a8f98")
+                    tc.create_image(cx, cy, image=img)
+                except Exception:
+                    tc.create_text(cx, cy, text="(미리보기 실패)", fill="#a00")
+                ii = e.get("i", 0) + 1
+                label = {"o": f"{ii}쪽", "d": f"{ii}쪽 복제", "n": "끼워 넣은 쪽", "b": "빈 쪽"}[e["k"]]
+                if e["rot"]:
+                    label += f" ↻{e['rot']}°"
+                tc.create_text(cx, y0 + 12 + TH + 8, text=f"{k + 1}번째 · {label}", fill="#333", font=("맑은 고딕", 8))
+            rows = -(-len(seq) // c)
+            tc.configure(scrollregion=(0, 0, c * CW, max(rows * CH, 1)))
+            info.set(f"전체 {len(seq)}쪽 (원래 {n0}쪽) · 선택 {len(sel)}쪽 · 쪽을 누르고(Ctrl·Shift 로 여러 쪽) 위 버튼을 쓰거나, 끌어서 옮기세요.")
+
+        def at(ev):
+            x, y = tc.canvasx(ev.x), tc.canvasy(ev.y)
+            c = cols()
+            k = int(y // CH) * c + int(x // CW)
+            return k if 0 <= k < len(seq) and int(x // CW) < c else None
+
+        def on_press(ev):
+            tc.focus_set()
+            k = at(ev)
+            if k is None:
+                if not (ev.state & 0x5):
+                    sel.clear()
+                draw()
+                return
+            if ev.state & 0x1 and st["anchor"] is not None:            # Shift: 범위
+                a, b = sorted((st["anchor"], k))
+                sel.update(range(a, b + 1))
+            elif ev.state & 0x4:                                      # Ctrl: 하나 더
+                sel.symmetric_difference_update({k})
+                st["anchor"] = k
+            else:
+                if k not in sel:
+                    sel.clear()
+                    sel.add(k)
+                st["anchor"] = k
+            st["drag"] = (k, ev.x, ev.y, False)
+            draw()
+
+        def on_motion(ev):
+            if st["drag"] is None:
+                return
+            k, x0, y0, moved = st["drag"]
+            if abs(ev.x - x0) + abs(ev.y - y0) > 8:
+                st["drag"] = (k, x0, y0, True)
+                tc.configure(cursor="fleur")
+                tc.delete("ins")
+                j = at(ev)
+                if j is not None:
+                    c = cols()
+                    r, cc = divmod(j, c)
+                    tc.create_line(cc * CW + 2, r * CH + 4, cc * CW + 2, r * CH + CH - 4, fill="#e8001a", width=3, tags="ins")
+
+        def on_release(ev):
+            d = st["drag"]
+            st["drag"] = None
+            tc.configure(cursor="")
+            tc.delete("ins")
+            if not d or not d[3]:
+                return
+            j = at(ev)
+            if j is None:
+                j = len(seq) if tc.canvasy(ev.y) > 0 else 0
+            move_to(j)
+
+        def move_to(j):
+            ks = sorted(sel)
+            if not ks:
+                return
+            moving = [seq[k] for k in ks]
+            before = sum(1 for k in ks if k < j)
+            rest = [e for k, e in enumerate(seq) if k not in sel]
+            pos = max(0, min(len(rest), j - before))
+            seq[:] = rest[:pos] + moving + rest[pos:]
+            sel.clear()
+            sel.update(range(pos, pos + len(moving)))
+            draw()
+
+        tc.bind("<ButtonPress-1>", on_press)
+        tc.bind("<B1-Motion>", on_motion)
+        tc.bind("<ButtonRelease-1>", on_release)
+        tc.bind("<Configure>", lambda e: draw())
+        tc.bind("<MouseWheel>", lambda e: tc.yview_scroll(-1 * (e.delta // 120), "units"))
+        tc.bind("<Control-a>", lambda e: (sel.update(range(len(seq))), draw()))
+
+        def shift(d):
+            ks = sorted(sel)
+            if not ks:
+                return
+            if d < 0 and ks[0] > 0:
+                move_to(ks[0] - 1)
+            elif d > 0 and ks[-1] < len(seq) - 1:
+                move_to(ks[-1] + 2)
+
+        def to_edge(end):
+            if sel:
+                move_to(len(seq) if end else 0)
+
+        def delete():
+            if not sel:
+                return
+            seq[:] = [e for k, e in enumerate(seq) if k not in sel]
+            sel.clear()
+            draw()
+
+        def dup():
+            ks = sorted(sel)
+            if not ks:
+                return
+            out, newsel = [], set()
+            for k, e in enumerate(seq):
+                out.append(e)
+                if k in sel:
+                    c = dict(e)
+                    if c["k"] == "o":
+                        c["k"] = "d"
+                    newsel.add(len(out))
+                    out.append(c)
+            seq[:] = out
+            sel.clear()
+            sel.update(newsel)
+            draw()
+
+        def rot(d):
+            for k in sel:
+                seq[k]["rot"] = (seq[k]["rot"] + d) % 360
+            draw()
+
+        def insert_at():
+            ks = sorted(sel)
+            return (ks[-1] + 1) if ks else len(seq)
+
+        def add_blank():
+            ref = seq[sorted(sel)[0]] if sel else (seq[0] if seq else None)
+            w_, h_ = 595.0, 842.0
+            if ref:
+                d, i = src_page(ref)
+                if d is not None:
+                    r = d[i].rect
+                    w_, h_ = r.width, r.height
+                else:
+                    w_, h_ = ref["w"], ref["h"]
+            pos = insert_at()
+            seq.insert(pos, {"k": "b", "w": w_, "h": h_, "rot": 0})
+            sel.clear()
+            sel.add(pos)
+            draw()
+
+        def add_files():
+            fps = filedialog.askopenfilenames(parent=dlg, filetypes=[("PDF·그림", "*.pdf *.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff"), ("모든 파일", "*.*")])
+            if not fps:
+                return
+            pos = insert_at()
+            new = []
+            for fp in fps:
+                try:
+                    if fp.lower().endswith(".pdf"):
+                        sd, _pw = open_pdf_ask(fp, os.path.basename(fp), dlg)
+                        if sd is None:
+                            continue
+                    else:
+                        idoc = fitz.open(fp)
+                        sd = fitz.open("pdf", idoc.convert_to_pdf())
+                        idoc.close()
+                except Exception as ex:
+                    messagebox.showwarning(APP, f"{os.path.basename(fp)} 을(를) 열 수 없습니다.\n{ex}", parent=dlg)
+                    continue
+                keep.setdefault("docs", []).append(sd)
+                for i in range(len(sd)):
+                    new.append({"k": "n", "doc": sd, "i": i, "rot": 0})
+            if new:
+                seq[pos:pos] = new
+                sel.clear()
+                sel.update(range(pos, pos + len(new)))
+                draw()
+                tc.yview_moveto(min(1.0, (pos // cols()) * CH / max(1, (-(-len(seq) // cols())) * CH)))
+
+        def reset():
+            seq[:] = [{"k": "o", "i": i, "rot": 0} for i in range(n0)]
+            sel.clear()
+            draw()
+
+        def btn(text, cmd, tip=None):
+            b = ttk.Button(top, text=text, command=cmd)
+            b.pack(side="left", padx=(0, 3))
+            if tip:
+                Tooltip(b, tip)
+        btn("⏮", lambda: to_edge(False), "맨 앞으로")
+        btn("◀", lambda: shift(-1), "한 칸 앞으로")
+        btn("▶", lambda: shift(1), "한 칸 뒤로")
+        btn("⏭", lambda: to_edge(True), "맨 뒤로")
+        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=4)
+        btn("↺", lambda: rot(-90), "왼쪽으로 회전")
+        btn("↻", lambda: rot(90), "오른쪽으로 회전")
+        btn("복제", dup, "고른 쪽을 바로 뒤에 한 장 더 만듭니다")
+        btn("삭제", delete, "고른 쪽을 지웁니다 (Delete)")
+        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=4)
+        btn("빈 쪽 넣기", add_blank, "고른 쪽 바로 뒤(없으면 맨 끝)에 빈 쪽")
+        btn("PDF·그림 쪽 끼워 넣기...", add_files, "다른 PDF나 그림 파일의 쪽을 고른 쪽 바로 뒤(없으면 맨 끝)에 끼워 넣습니다")
+        ttk.Button(top, text="처음으로", command=reset).pack(side="right")
+        dlg.bind("<Delete>", lambda e: delete())
+
+        res = {"ok": False}
+
+        def apply():
+            if not seq:
+                messagebox.showwarning(APP, "쪽이 하나도 남지 않습니다.", parent=dlg)
+                return
+            res["ok"] = True
+            dlg.destroy()
+        bt = ttk.Frame(dlg, padding=8)
+        bt.pack(fill="x")
+        ttk.Button(bt, text="취소", command=dlg.destroy).pack(side="right")
+        ttk.Button(bt, text="적용", command=apply).pack(side="right", padx=4)
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.after(50, draw)
+        dlg.grab_set()
+        dlg.wait_window()
+        if not res["ok"]:
+            for d_ in keep.get("docs", []):
+                try:
+                    d_.close()
+                except Exception:
+                    pass
+            return
+        unchanged = len(seq) == n0 and all(e["k"] == "o" and e["i"] == i and not e["rot"] for i, e in enumerate(seq))
+        if unchanged:
+            self.status.set("바뀐 것이 없습니다.")
+            return
+        self.apply_organize(seq)
+        for d_ in keep.get("docs", []):
+            try:
+                d_.close()
+            except Exception:
+                pass
+
+    def apply_organize(self, seq):
+        doc = self.doc
+        self.push_undo()
+        keep_pg = self.page_no
+        order, used = [], set()
+        for e in seq:
+            if e["k"] == "o" and e["i"] not in used:
+                used.add(e["i"])
+                idx = e["i"]
+            elif e["k"] in ("o", "d"):
+                doc.fullcopy_page(e["i"], -1)                      # 같은 쪽을 한 장 더 (따로 고칠 수 있는 복사본)
+                idx = len(doc) - 1
+            elif e["k"] == "n":
+                doc.insert_pdf(e["doc"], from_page=e["i"], to_page=e["i"], start_at=-1)
+                idx = len(doc) - 1
+            else:
+                doc.new_page(-1, width=e["w"], height=e["h"])
+                idx = len(doc) - 1
+            if e["rot"]:
+                pg = doc[idx]
+                pg.set_rotation((pg.rotation + e["rot"]) % 360)
+            order.append(idx)
+        doc.select(order)
+        self._sizes_key = None
+        self.dirty = True
+        for c in (self.items_cache, self.words_cache, self.annot_cache):
+            c.clear()
+        self.mats.clear()
+        self.page_no = max(0, min(len(doc) - 1, keep_pg))
+        self.render(goto=self.page_no)
+        self.status.set(f"쪽을 정리했습니다. 전체 {len(doc)}쪽 (Ctrl+Z 되돌리기, Ctrl+S 저장)")
+
+    # ───────── 9. 양식 입력칸 채우기 ─────────
+    def form_dialog(self):
+        if not self._pt_need_doc():
+            return
+        fields = []
+        try:
+            for pi in range(len(self.doc)):
+                for w in (self.doc[pi].widgets() or []):
+                    if w.field_type in (fitz.PDF_WIDGET_TYPE_BUTTON,) and w.field_type_string == "Button":
+                        continue
+                    if w.field_type_string in ("Signature",):
+                        continue
+                    fields.append((pi, w.xref, w.field_name or "", w.field_type_string, w.field_value,
+                                   list(w.choice_values or []) if w.field_type_string in ("ComboBox", "ListBox") else [],
+                                   w.on_state() if w.field_type_string in ("CheckBox", "RadioButton") else None))
+        except Exception as ex:
+            messagebox.showwarning(APP, f"입력칸을 읽을 수 없습니다.\n{ex}")
+            return
+        if not fields:
+            messagebox.showinfo(APP, "이 PDF에는 채울 수 있는 입력칸(양식)이 없습니다.\n\n"
+                                "일반 문서 위에 글자를 얹고 싶으면 도구의 [메모] 로 원하는 자리에 글을 쓰세요.")
+            return
+        dlg = Popup(self.root)
+        dlg.title(f"양식 입력칸 채우기 — {len(fields)}칸")
+        dlg.transient(self.root)
+        dlg.geometry("720x560")
+        ttk.Label(dlg, text="값을 쓰고 [적용] 을 누르세요. 이름을 누르면 그 쪽으로 이동합니다. (체크칸은 눌러서 선택)",
+                  foreground="#555").pack(anchor="w", padx=10, pady=(8, 2))
+        host = ttk.Frame(dlg)
+        host.pack(fill="both", expand=True, padx=8)
+        cv = tk.Canvas(host, highlightthickness=0)
+        vs = ttk.Scrollbar(host, orient="vertical", command=cv.yview)
+        inner = ttk.Frame(cv)
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=inner, anchor="nw")
+        cv.configure(yscrollcommand=vs.set)
+        cv.pack(side="left", fill="both", expand=True)
+        vs.pack(side="left", fill="y")
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
+        inner.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 * (e.delta // 120), "units"))
+        rows = []
+        for r_, (pi, xr, name, ftype, val, choices, on) in enumerate(fields):
+            lab = tk.Label(inner, text=f"{pi + 1}쪽  {name[:34]}", anchor="w", width=42, cursor="hand2", fg="#1565c0")
+            lab.grid(row=r_, column=0, sticky="w", padx=(0, 6), pady=1)
+            lab.bind("<Button-1>", lambda e, p=pi: (self.goto(p), None))
+            if ftype in ("CheckBox", "RadioButton"):
+                v = tk.BooleanVar(value=(val not in ("Off", "", None, False)))
+                ttk.Checkbutton(inner, variable=v, text="선택" + (" (라디오)" if ftype == "RadioButton" else "")).grid(row=r_, column=1, sticky="w")
+            elif choices:
+                v = tk.StringVar(value=val or "")
+                ttk.Combobox(inner, textvariable=v, values=choices, width=28).grid(row=r_, column=1, sticky="w")
+            else:
+                v = tk.StringVar(value=val or "")
+                ttk.Entry(inner, textvariable=v, width=32).grid(row=r_, column=1, sticky="w")
+            rows.append((pi, xr, name, ftype, val, on, v))
+        res = {"ok": False}
+
+        def ok():
+            res["ok"] = True
+            dlg.destroy()
+        bt = ttk.Frame(dlg, padding=8)
+        bt.pack(fill="x")
+        ttk.Button(bt, text="취소", command=dlg.destroy).pack(side="right")
+        ttk.Button(bt, text="적용", command=ok).pack(side="right", padx=4)
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+        dlg.wait_window()
+        if not res["ok"]:
+            return
+        changes = []
+        for pi, xr, name, ftype, val, on, v in rows:
+            if ftype in ("CheckBox", "RadioButton"):
+                want = on if v.get() else "Off"
+                if str(want) != str(val if val not in (None, "") else "Off"):
+                    changes.append((pi, xr, ftype, want))
+            else:
+                if (v.get() or "") != (val or ""):
+                    changes.append((pi, xr, ftype, v.get()))
+        if not changes:
+            self.status.set("바뀐 입력칸이 없습니다.")
+            return
+        self.push_undo()
+        done, pages = 0, set()
+        for pi, xr, ftype, value in changes:
+            try:
+                for w in self.doc[pi].widgets():
+                    if w.xref == xr:
+                        if ftype == "RadioButton" and value == "Off":
+                            w.field_value = "Off"
+                        else:
+                            w.field_value = value
+                        w.update()
+                        done += 1
+                        pages.add(pi)
+                        break
+            except Exception:
+                continue
+        self._pt_finish(sorted(pages), f"{done}칸을 채웠습니다. (Ctrl+Z 되돌리기, Ctrl+S 저장)")
+
+
+class App(PageTools):
     def __init__(self, root, files=(), listen=True):
         self.root = root
         self.tabs = []
@@ -3536,6 +4474,12 @@ class App:
         pm.add_command(label="전체 쪽 180° 회전", command=lambda: self.rotate_all(180))
         pm.add_separator()
         pm.add_command(label="원하는 쪽만 저장...", accelerator="Ctrl+E", command=self.extract_dialog)
+        pm.add_separator()
+        pm.add_command(label="쪽 정리 (순서 바꾸기·삭제·복제·끼워 넣기)...", command=self.organize_dialog)
+        pm.add_command(label="쪽 번호 · 머리글/바닥글 넣기...", command=self.headfoot_dialog)
+        pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
+        pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
+        pm.add_command(label="양식 입력칸 채우기...", command=self.form_dialog)
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
@@ -6198,6 +7142,16 @@ class App:
             self.selecting = None
             self.memo_drag = None
             self.rotate_pages([hit[0]], hit[1])
+            return
+        hook = getattr(self, "click_hook", None)
+        if hook:                                 # 도장 찍기 같은 '클릭해서 놓기' 동작
+            self.press = None
+            self.selecting = None
+            self.memo_drag = None
+            cx, cy = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
+            p = self.page_at(cx, cy) if self.doc else None
+            if p is not None:
+                hook(p, self.canvas_to_page(p, cx, cy))
             return
         if self.app_mode.get() == "view":   # 뷰어 모드: 쪽 위에서 끌면 글자 선택, 바깥에서 끌면 화면 이동
             self.press = None
