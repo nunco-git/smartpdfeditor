@@ -252,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.75"
+APP_VER = "1.0.76"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -399,8 +399,7 @@ HELP_SECTIONS = [
         "글자를 클릭 → 새 글자 입력 → Enter. 글자 크기·굵게도 바꿀 수 있습니다.",
         "[편집] 메뉴: 줄 단위/조각 단위, 새 글자가 길면 글자 크기 줄이기.  Ctrl+H 찾아 바꾸기",
         ("소", "칸글자 — 빈 칸에 글자 넣기"),
-        "칸을 클릭하면 그 칸 안에, 마우스로 끌어서 범위를 정하면 그 범위 안에 글자를 넣습니다. 왼쪽·가운데·오른쪽 정렬, 칸 크기에 맞춤, 기존 내용 지우고 쓰기를 고를 수 있습니다.",
-        "선이 없는 서류나 스캔본은 칸을 끌어서 지정하세요. (범위를 끌어서 지정하면 기존 글자가 입력창에 미리 채워져 바로 고칠 수 있습니다)",
+        "칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 넣습니다. (선이 없는 서류·스캔본은 범위 끌기, 기존 내용 지우고 쓰기 가능)",
         ("소", "색칠 — 형광펜"),
         "글자를 클릭하거나 영역을 끌어서 칠합니다.",
         "색: 빠른 색 4가지 · [색상표 ▾] 24가지 · '다른 색 직접 고르기'",
@@ -4126,26 +4125,13 @@ class PageTools:
                 self._pt_text(page, l, (x, top + lh * k + size * 0.95), opt["align"], size, opt["color"])
 
     CELL_HELP = (
-        "▭ 칸글자 도구 — 표·서식의 빈 칸에 글자를 넣습니다\n"
+        "▭ 칸글자 — 빈 칸에 글자를 넣습니다\n"
         "\n"
-        "■ 사용 방법 (2가지)\n"
-        "  ① 칸 클릭: 글자를 넣을 칸 안을 클릭하면, 그 칸을 둘러싼 선을 찾아 칸 전체를 빨간 테두리로 보여 줍니다.\n"
-        "      → 입력창에서 글자를 쓰면 그 칸 안에 정렬되어 들어갑니다. (병합된 칸도 선 기준으로 찾습니다)\n"
-        "  ② 범위를 끌어서 지정: 마우스를 누른 채 끌어 사각형 범위를 정하면, 그 범위 안에 글자를 넣습니다.\n"
-        "      → 선이 없는 서류, 스캔한 서류, 칸을 못 찾을 때 쓰세요.\n"
+        "① 칸 클릭: 칸 안을 클릭하면 그 칸을 찾아 글자를 정렬해서 넣습니다.\n"
+        "② 범위 끌기: 마우스로 끌어 범위를 정하면 그 범위에 넣습니다.\n"
+        "    (선이 없는 서류·스캔본용 · 기존 내용을 지우고 쓸 수 있습니다)\n"
         "\n"
-        "■ 입력창에서 고를 수 있는 것\n"
-        "  · 가로 정렬: 왼쪽 / 가운데 / 오른쪽     · 세로 정렬: 위 / 가운데 / 아래\n"
-        "  · 글자 크기, 색\n"
-        "  · 칸보다 길면 글자 크기를 줄이거나 줄바꿈해서 칸 안에 맞춤\n"
-        "  · 칸 안에 있던 기존 내용은 지우고 쓰기 — 범위를 끌어서 지정하면 기본으로 켜지고, 기존 글자가 입력창에 미리 채워져 바로 고칠 수 있습니다.\n"
-        "    글자를 비워 두고 [넣기] 를 누르면 기존 내용만 지웁니다. (표의 선은 그대로 남습니다)\n"
-        "    스캔본(그림)은 글자로 지울 수 없어서 그 범위를 흰색으로 덮습니다.\n"
-        "\n"
-        "■ 알아두기\n"
-        "  · 계속 다른 칸을 클릭하거나 끌어서 이어서 넣을 수 있습니다.  Esc = 글자수정 도구로 돌아감\n"
-        "  · 잘못 넣었으면 Ctrl+Z 로 되돌립니다.\n"
-        "  · 입력칸(양식)이 들어 있는 PDF는 [페이지 → 양식 입력칸 채우기] 가 더 편합니다.")
+        "Ctrl+Z 되돌리기 · Esc 글자수정으로 돌아가기")
 
     def cell_help(self, manual=True):
         if getattr(self, "_cell_help", None) and self._cell_help.winfo_exists():
@@ -4157,7 +4143,7 @@ class PageTools:
         dlg.resizable(False, False)
         frm = ttk.Frame(dlg, padding=12)
         frm.pack()
-        tx = tk.Text(frm, width=78, height=19, wrap="word", font=("맑은 고딕", 10), relief="solid", bd=1, padx=8, pady=6)
+        tx = tk.Text(frm, width=60, height=8, wrap="word", font=("맑은 고딕", 10), relief="solid", bd=1, padx=8, pady=6)
         tx.insert("1.0", PageTools.CELL_HELP)
         tx.configure(state="disabled")
         tx.pack()
@@ -4929,7 +4915,7 @@ class App(PageTools):
         short = {"edit": "수정", "cell": "칸글자", "mark": "색칠", "hide": "감추기", "shape": "도형", "memo": "메모",
                  "erase": "지우개", "capture": "캡쳐"}
         tips = {"edit": "글자 수정 — 글자를 클릭 (Esc)",
-                "cell": "칸에 글자 넣기 — 칸을 클릭하거나 범위를 끌어서 지정 · 정렬 · 기존 내용 지우고 쓰기",
+                "cell": "칸글자 — 칸을 클릭하거나 범위를 끌어서 지정해 글자 넣기 (정렬·기존 내용 지우기)",
                 "mark": "색칠 — 글자 클릭 또는 영역 끌기",
                 "hide": "감추기 — 아래 내용을 지우고 덮기", "shape": "도형 — 사각형·원·선·화살표 (Shift: 정사각형·정원)",
                 "memo": "메모 붙이기 (오른쪽에 펼쳐 보임)", "erase": "색칠·도형·메모 지우기",
@@ -4957,11 +4943,6 @@ class App(PageTools):
             Tooltip(qb, tip)
         self.optbox = ttk.Frame(self.toolarea)
         self.opt = {k: ttk.Frame(self.optbox) for k, _ in TOOLS}
-
-        cf = self.opt["cell"]
-        ttk.Label(cf, text="칸을 클릭 · 또는 범위를 끌어서 지정 → 글자 정렬해서 넣기 (기존 내용 지우기 가능)",
-                  foreground="#1a5fb4").pack(side="left", padx=(8, 4))
-        ttk.Button(cf, text="자세한 설명", width=10, command=lambda: self.cell_help(True)).pack(side="left")
 
         def color_opts(f, current, quick, setter, tip):
             sw = tk.Label(f, width=2, bg=current, relief="groove", cursor="hand2")
