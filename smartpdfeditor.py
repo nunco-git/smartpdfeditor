@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.96"
+APP_VER = "1.0.97"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3549,6 +3549,275 @@ class PageTools:
             self._pt_finish(targets, f"{len(targets)}쪽에 찍었습니다. 계속 클릭하면 또 찍히고, Esc 를 누르면 끝납니다. (Ctrl+Z 되돌리기)")
         self.set_click_hook(hook, "도장 찍기: 찍을 자리를 클릭하세요. (Esc = 끝내기)")
 
+    # ───────── 손글씨 서명 (마우스로 쓰고, 서명 칸에 넣기) ─────────
+    SIGN_WORDS = re.compile(r"서\s*명|\(\s*인\s*\)|날\s*인|도\s*장|sign", re.I)
+
+    @staticmethod
+    def sig_render(strokes, pen="ball", wk=1.0, seed=1, raw=False, scale=3.0, ink=(0.07, 0.07, 0.10)):
+        """strokes: [[(x, y, ms), ...], ...] → 투명 배경 PNG(글씨 부분만 잘라 냄) 바이트. 글씨가 없으면 None.
+        pen: ball(볼펜) · brush(붓펜) · nib(만년필) · r(무작위)   raw=True 면 쓴 그대로"""
+        import random
+        rnd = random.Random(seed)
+        strokes = [s for s in strokes if s]
+        if not strokes:
+            return None
+        ys = [y for s in strokes for _x, y, _t in s]
+        xs = [x for s in strokes for x, _y, _t in s]
+        h = max(1.0, max(ys) - min(ys))
+        base = max(1.6, min(5.0, h * 0.045)) * wk
+        if pen == "r":
+            pen = rnd.choice(["ball", "brush", "nib"])
+        slant = 0.0 if raw else rnd.uniform(-0.05, 0.22)
+        sx = 1.0 if raw else rnd.uniform(0.92, 1.06)
+        cy = (min(ys) + max(ys)) / 2
+
+        def xf(x, y):
+            return ((x + (cy - y) * slant) * sx, y)
+
+        def chaikin(pts, n=2):
+            for _ in range(n):
+                if len(pts) < 3:
+                    break
+                q = [pts[0]]
+                for a, b in zip(pts, pts[1:]):
+                    q.append((a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25, a[2] * 0.75 + b[2] * 0.25))
+                    q.append((a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75, a[2] * 0.25 + b[2] * 0.75))
+                q.append(pts[-1])
+                pts = q
+            return pts
+        segs = []                                     # (p, q, width)
+        for s in strokes:
+            pts = s if raw else chaikin([(float(x), float(y), float(t)) for x, y, t in s])
+            n = len(pts)
+            if n == 1:
+                pts = [pts[0], (pts[0][0] + 0.1, pts[0][1], pts[0][2])]
+                n = 2
+            for i in range(n - 1):
+                a, b = pts[i], pts[i + 1]
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                d = math.hypot(dx, dy) or 1e-6
+                if raw or pen == "ball":
+                    w = base
+                elif pen == "brush":                  # 천천히 = 굵게, 빠르게 = 가늘게, 끝은 뾰족하게
+                    sp = d / max(1.0, (b[2] - a[2]))
+                    w = base * max(0.55, min(1.9, 1.9 - sp * 0.9))
+                    t = min(i, n - 2 - i) / max(1.0, n * 0.18)
+                    w *= 0.35 + 0.65 * min(1.0, t)
+                else:                                 # 만년필: 방향에 따라 굵기가 달라짐
+                    w = base * (0.45 + 1.0 * abs(math.sin(math.atan2(dy, dx) + 0.9)))
+                segs.append((xf(a[0], a[1]), xf(b[0], b[1]), w))
+        px = [p[0] for p, q, w in segs] + [q[0] for p, q, w in segs]
+        py = [p[1] for p, q, w in segs] + [q[1] for p, q, w in segs]
+        m = base * 2 + 3
+        bx = fitz.Rect(min(px) - m, min(py) - m, max(px) + m, max(py) + m)
+        d = fitz.open()
+        pg = d.new_page(width=max(bx.x1 + 2, 10), height=max(bx.y1 + 2, 10))
+        sh = pg.new_shape()
+        for p, q, w in segs:
+            sh.draw_line(fitz.Point(*p), fitz.Point(*q))
+            sh.finish(color=ink, width=w, lineCap=1, lineJoin=1, closePath=False)
+        sh.commit()
+        pm = pg.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=bx, alpha=True)
+        out = pm.tobytes("png")
+        d.close()
+        return out
+
+    def sign_pad(self, aspect=2.2, title="서명", who="", on_apply=None):
+        """서명판: 마우스로 쓰고 [서명 넣기] 를 누르면 on_apply(png) 호출"""
+        dlg = Popup(self.root)
+        dlg.title(title)
+        dlg.transient(self.root)
+        W = 760
+        H = int(max(200, min(420, W / max(0.6, min(aspect, 6.0)))))
+        st = {"strokes": [], "cur": None, "seed": 1, "png": None, "stamp": None, "prev": None}
+        top = ttk.Frame(dlg, padding=8)
+        top.pack(fill="both", expand=True)
+        ttk.Label(top, text=(f"{who} 님, " if who else "") + "점선 칸 안에 크게 서명하세요. (마우스·펜·손가락)",
+                  foreground="#1a5fb4").pack(anchor="w")
+        cv = tk.Canvas(top, width=W, height=H, bg="#ffffff", highlightthickness=1, highlightbackground="#888", cursor="pencil")
+        cv.pack(pady=6)
+        mx, my = int(W * 0.04), int(H * 0.12)
+        cv.create_rectangle(mx, my, W - mx, H - my, outline="#4c6ef5", dash=(5, 4))
+        cv.create_line(mx + 10, H - my - 18, W - mx - 10, H - my - 18, fill="#e0e4f0")
+        opt = ttk.Frame(top)
+        opt.pack(fill="x")
+        pen_v, w_v, raw_v, save_v = tk.StringVar(value="붓펜"), tk.StringVar(value="보통"), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        PENS = {"무작위": "r", "붓펜(손글씨체)": "brush", "볼펜": "ball", "만년필": "nib"}
+        WK = {"가늘게": 0.65, "보통": 1.0, "굵게": 1.45}
+        ttk.Label(opt, text="펜").pack(side="left")
+        pen_v.set("붓펜(손글씨체)")
+        cb = ttk.Combobox(opt, textvariable=pen_v, values=list(PENS), width=12, state="readonly")
+        cb.pack(side="left", padx=(2, 8))
+        ttk.Label(opt, text="굵기").pack(side="left")
+        cw = ttk.Combobox(opt, textvariable=w_v, values=list(WK), width=7, state="readonly")
+        cw.pack(side="left", padx=(2, 8))
+        prev = ttk.Label(top, text="", anchor="center", relief="groove")
+
+        def refresh(*_):
+            st["png"] = None
+            if st["stamp"]:
+                st["png"] = st["stamp"]
+            elif st["strokes"]:
+                st["png"] = self.sig_render(st["strokes"], PENS[pen_v.get()], WK[w_v.get()], st["seed"], raw_v.get(), scale=1.0)
+            try:
+                if st["png"]:
+                    im = tk.PhotoImage(data=base64.b64encode(st["png"]))
+                    k = max(1, int(max(im.width() / 380, im.height() / 90) + 0.999))
+                    st["prev"] = im.subsample(k, k) if k > 1 else im
+                    prev.config(image=st["prev"], text="")
+                else:
+                    st["prev"] = None
+                    prev.config(image="", text="(이렇게 들어갑니다 — 여기에 미리보기)")
+            except tk.TclError:
+                pass
+        for v in (pen_v, w_v):
+            v.trace_add("write", lambda *a: refresh())
+        ttk.Checkbutton(opt, text="쓴 그대로", variable=raw_v, command=refresh).pack(side="left", padx=4)
+
+        def reroll():
+            st["seed"] += 1
+            refresh()
+        ttk.Button(opt, text="🎲 다른 느낌", command=reroll).pack(side="left", padx=4)
+        prev.pack(fill="x", pady=(6, 0), ipady=6)
+
+        def down(e):
+            st["stamp"] = None
+            st["cur"] = [(e.x, e.y, e.time)]
+            st["strokes"].append(st["cur"])
+
+        def move(e):
+            c = st["cur"]
+            if c is None:
+                return
+            x0, y0, _t = c[-1]
+            if abs(e.x - x0) + abs(e.y - y0) < 2:
+                return
+            cv.create_line(x0, y0, e.x, e.y, width=2, fill="#111", capstyle="round", tags="ink")
+            c.append((e.x, e.y, e.time))
+
+        def up(e):
+            st["cur"] = None
+            refresh()
+        cv.bind("<ButtonPress-1>", down)
+        cv.bind("<B1-Motion>", move)
+        cv.bind("<ButtonRelease-1>", up)
+
+        def redraw_raw():
+            cv.delete("ink")
+            for s in st["strokes"]:
+                for a, b in zip(s, s[1:]):
+                    cv.create_line(a[0], a[1], b[0], b[1], width=2, fill="#111", capstyle="round", tags="ink")
+
+        def undo():
+            if st["strokes"]:
+                st["strokes"].pop()
+            redraw_raw()
+            refresh()
+
+        def clear():
+            st["strokes"].clear()
+            st["stamp"] = None
+            redraw_raw()
+            refresh()
+
+        def pick_stamp():
+            fs = self.stamp_files()
+            m = tk.Menu(dlg, tearoff=0)
+
+            def use(png):
+                st["stamp"] = png
+                refresh()
+
+            def load(fn):
+                with open(os.path.join(self.stamp_dir(), fn), "rb") as f:
+                    use(f.read())
+
+            def from_file():
+                fp = filedialog.askopenfilename(parent=dlg, title="도장·서명 이미지", filetypes=PageTools.IMG_TYPES)
+                if fp:
+                    try:
+                        use(self._pt_png(fp, white_transparent=True))
+                    except Exception as ex:
+                        messagebox.showwarning(APP, f"그림을 읽지 못했습니다.\n{ex}", parent=dlg)
+            for fn in fs[:15]:
+                m.add_command(label="저장된 것: " + os.path.splitext(fn)[0], command=lambda f=fn: load(f))
+            if fs:
+                m.add_separator()
+            m.add_command(label="이미지 파일에서 (도장 사진 등)...", command=from_file)
+            m.tk_popup(dlg.winfo_pointerx(), dlg.winfo_pointery())
+
+        bt = ttk.Frame(top)
+        bt.pack(fill="x", pady=(8, 0))
+        ttk.Button(bt, text="↶ 한 획 지우기", command=undo).pack(side="left")
+        ttk.Button(bt, text="다시 쓰기", command=clear).pack(side="left", padx=4)
+        ttk.Button(bt, text="🔴 도장 이미지", command=pick_stamp).pack(side="left")
+        ttk.Checkbutton(bt, text="이 서명을 저장해 두기 (도장·서명 목록)", variable=save_v).pack(side="left", padx=10)
+
+        def ok():
+            refresh()
+            png = st["png"]
+            if png and not st["stamp"] and st["strokes"]:                 # 넣을 때는 고해상도로 다시 그림
+                png = self.sig_render(st["strokes"], PENS[pen_v.get()], WK[w_v.get()], st["seed"], raw_v.get(), scale=4.0)
+            if not png:
+                messagebox.showinfo(APP, "서명을 먼저 써 주세요.", parent=dlg)
+                return
+            if save_v.get():
+                try:
+                    fn = "서명_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + ".png"
+                    with open(os.path.join(self.stamp_dir(), fn), "wb") as f:
+                        f.write(png)
+                except OSError:
+                    pass
+            dlg.destroy()
+            if on_apply:
+                on_apply(png)
+        ttk.Button(bt, text="✔ 서명 넣기", command=ok).pack(side="right")
+        ttk.Button(bt, text="취소", command=dlg.destroy).pack(side="right", padx=4)
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        refresh()
+        dlg.grab_set()
+        dlg._sig = st
+        return dlg
+
+    def sign_open(self, p, rect, label=""):
+        """p쪽의 rect(서명 칸)에 서명판을 열어, 서명하면 칸에 꼭 맞게 넣음"""
+        r = fitz.Rect(rect)
+        who = ""
+        aspect = max(0.8, r.width / max(1.0, r.height))
+
+        def apply(png):
+            page = self.doc[p]
+            self.push_undo()
+            pad_x, pad_y = r.width * 0.08, r.height * 0.12
+            rr = fitz.Rect(r.x0 - pad_x, r.y0 - pad_y, r.x1 + pad_x, r.y1 + pad_y)
+            with unrotated(page):
+                page.insert_image(rr, stream=png, keep_proportion=True, overlay=True)
+            self._ffm_state()["cache"].pop(p, None)
+            self._pt_finish([p], "서명을 넣었습니다. (Ctrl+Z 되돌리기)")
+        self.sign_pad(aspect=aspect, title=("서명 — " + label) if label else "서명", who=who, on_apply=apply)
+
+    def sign_start(self):
+        """페이지 메뉴: 서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열림"""
+        if not self._pt_need_doc():
+            return
+
+        def hook(p, rect, pt):
+            if rect is None:
+                rect = self._sign_rect_at(p, pt)
+            self.end_click_hook()
+            self.sign_open(p, rect)
+        self.set_rect_hook(hook, "서명: 서명할 칸을 클릭하거나, 끌어서 칸을 정하세요. (Esc = 취소)")
+
+    def _sign_rect_at(self, p, pt):
+        page = self.doc[p]
+        for f in self._ffm_fields(p):
+            if f.get("kind") != "check" and pt in fitz.Rect(f["rect"]):
+                return fitz.Rect(f["rect"])
+        c = self.cell_rect_at(page, pt, lenient=True)
+        if c is not None and 30 <= c.width <= 260 and 14 <= c.height <= 90:
+            return fitz.Rect(c)
+        return fitz.Rect(pt.x - 45, pt.y - 20, pt.x + 45, pt.y + 20)
+
     def set_click_hook(self, fn, msg=""):
         self.click_hook = fn
         try:
@@ -4363,6 +4632,7 @@ class PageTools:
                 m.add_command(label="이 쪽 체크칸 모두 해제",
                               command=lambda: [self._ffm_set_over(p, g, "hide") for g in flds if g.get("kind") == "check"])
             else:
+                m.add_command(label="✍ 이 칸에 서명하기", command=lambda: self.sign_open(p, hit["rect"], hit.get("label", "")))
                 m.add_command(label="이 입력칸 해제 (입력칸이 아님)", command=lambda: self._ffm_set_over(p, hit, "hide"))
                 m.add_command(label="이 칸을 체크칸으로 바꾸기", command=lambda: self._ffm_set_over(p, hit, "check"))
         if n_over:
@@ -4388,6 +4658,11 @@ class PageTools:
                             x0, y0, x1, y1 = self.page_to_canvas_rect(p, f["rect"])
                             if f.get("kind") == "check":
                                 self.cv.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#f08c00", width=2, tags=("ffbox", f"ffbox{p}"))
+                            elif self.SIGN_WORDS.search(f.get("label") or ""):
+                                self.cv.create_rectangle(x0, y0, x1, y1, outline="#a43fc7", width=1, dash=(3, 2), fill="#ecd9f7",
+                                                         stipple="gray25", tags=("ffbox", f"ffbox{p}"))
+                                self.cv.create_text(x0 + 3, y0 + 2, text="✍ 서명", anchor="nw", fill="#a43fc7", font=("맑은 고딕", 8),
+                                                    tags=("ffbox", f"ffbox{p}"))
                             else:
                                 self.cv.create_rectangle(x0, y0, x1, y1, outline="#2b6cb0", width=1, dash=(3, 2), fill="#cfe3ff",
                                                          stipple="gray25", tags=("ffbox", f"ffbox{p}"))
@@ -4428,6 +4703,9 @@ class PageTools:
         hit = next((f for f in flds if f.get("kind") != "check" and pt in fitz.Rect(f["rect"])), None)
         if hit is None:
             return False
+        if self.SIGN_WORDS.search(hit.get("label") or ""):
+            self.sign_open(p, hit["rect"], hit.get("label", ""))      # (서명 또는 인) 칸 → 서명판
+            return True
         self._ffm_open_entry(p, hit)
         return True
 
@@ -5442,6 +5720,7 @@ class App(PageTools):
         pm.add_command(label="쪽 정리 (순서 바꾸기·삭제·복제·끼워 넣기)...", command=self.organize_dialog)
         pm.add_command(label="쪽 번호 · 머리글/바닥글 넣기...", command=self.headfoot_dialog)
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
+        pm.add_command(label="✍ 손글씨 서명하기 (칸 지정)...", command=self.sign_start)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
         pm.add_command(label="신청서 바로 입력 (PDF에 직접 쓰기)", command=self.form_inline_start)
         mb.add_cascade(label="페이지", menu=pm)
