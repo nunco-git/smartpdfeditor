@@ -37,6 +37,7 @@ import json
 import datetime
 import subprocess
 import shutil
+import tempfile
 import webbrowser
 import urllib.request
 import urllib.parse
@@ -252,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.81"
+APP_VER = "1.0.82"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -2515,6 +2516,17 @@ class DocTab:
 
 
 # ───────────────────────── 프로그램 하나만 실행 ─────────────────────────
+def is_onedir():
+    """폴더형(빠른 실행)으로 묶인 exe 인지 (압축 푸는 위치가 exe 폴더 안)"""
+    if not getattr(sys, "frozen", False):
+        return False
+    try:
+        mp = os.path.normcase(os.path.abspath(getattr(sys, "_MEIPASS", "")))
+        return mp.startswith(os.path.normcase(os.path.dirname(os.path.abspath(sys.executable))))
+    except Exception:
+        return False
+
+
 def send_to_running(files):
     """이미 실행 중인 프로그램이 있으면 파일을 넘기고 True"""
     try:
@@ -4434,12 +4446,57 @@ class App(PageTools):
             self.auto_update(info, self.root, _Bt(), _St())
         self.root.after(500, wait)
 
+    def update_onedir(self, info, dlg, btn, status):
+        """폴더형(빠른 실행) 설치: 설치 파일을 받아 조용히 덮어 설치. 설치형이 아니면 내려받기 쪽을 안내"""
+        tag = info.get("tag") or ("v" + info["version"])
+        page = "https://github.com/nunco-git/smartpdfeditor/releases/tag/" + urllib.parse.quote(tag)
+        if not os.path.exists(os.path.join(APP_DIR, "unins000.exe")):
+            if messagebox.askyesno(APP, "이 프로그램은 폴더(포터블)로 실행 중이라 자동으로 바꿀 수 없습니다.\n"
+                                   "새 버전 내려받기 쪽을 열까요?\n\n(smartpdfeditor_portable.zip 을 받아 폴더째 덮어쓰세요)", parent=dlg):
+                webbrowser.open(page)
+            return
+        btn.configure(state="disabled")
+        status.set("설치 파일을 내려받는 중… (잠시만 기다려 주세요)")
+        url = "https://github.com/nunco-git/smartpdfeditor/releases/download/" + urllib.parse.quote(tag) + "/smartpdfeditor_setup.exe"
+        tmp = os.path.join(tempfile.gettempdir(), "smartpdfeditor_setup_update.exe")
+
+        def work():
+            err = None
+            try:
+                data = net_request(url, headers={"User-Agent": f"smartpdfeditor/{APP_VER}"},
+                                   limit=400 * 1024 * 1024, timeout=180)
+                if len(data) < 1024 * 1024 or data[:2] != b"MZ":
+                    raise RuntimeError("내려받은 파일이 올바른 설치 파일이 아닙니다.")
+                with open(tmp, "wb") as f:
+                    f.write(data)
+            except Exception as e:
+                err = str(e) or e.__class__.__name__
+            self.root.after(0, lambda: done(err))
+
+        def done(err):
+            btn.configure(state="normal")
+            status.set("")
+            if err:
+                messagebox.showerror(APP, f"자동 업데이트에 실패했습니다.\n{err}\n\n[새 버전 내려받기]로 직접 받아 주세요.", parent=dlg)
+                return
+            if not messagebox.askyesno(APP, "새 버전을 받았습니다.\n저장하지 않은 내용은 먼저 저장해 주세요.\n"
+                                       "지금 업데이트할까요? (끝나면 자동으로 다시 실행됩니다)", parent=dlg):
+                return
+            try:
+                subprocess.Popen([tmp, "/SILENT", "/CLOSEAPPLICATIONS", "/SUPPRESSMSGBOXES"], creationflags=0x08000000)
+            except OSError as e:
+                messagebox.showerror(APP, f"설치 파일을 실행하지 못했습니다.\n{e}", parent=dlg)
+        threading.Thread(target=work, daemon=True).start()
+
     def auto_update(self, info, dlg, btn, status):
         """새 exe 를 내려받아 현재 exe 자리에 덮어쓰기 (모든 창 종료 → 덮어쓰기 → 다시 실행)"""
         if not getattr(sys, "frozen", False):
             messagebox.showinfo(APP, "exe 로 실행 중일 때만 자동 업데이트가 됩니다.", parent=dlg)
             return
         exe = os.path.abspath(sys.executable)
+        if is_onedir():
+            self.update_onedir(info, dlg, btn, status)
+            return
         base = os.path.splitext(exe)
         new = base[0] + "_update" + base[1]
         if not os.access(os.path.dirname(exe), os.W_OK):

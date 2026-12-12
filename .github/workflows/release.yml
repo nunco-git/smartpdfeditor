@@ -74,6 +74,23 @@ jobs:
           $p = Start-Process -FilePath dist\smartpdfeditor.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "selftest 실패: 종료코드 $($p.ExitCode)" }
 
+      - name: 빠른 실행용 폴더형 만들기 (압축 풀기 없이 바로 켜짐)
+        if: steps.ver.outputs.skip != '1'
+        run: >
+          python -m PyInstaller --noconfirm --onedir --windowed
+          --distpath dist_dir --workpath build_dir
+          --name smartpdfeditor --icon smartpdfeditor.ico --version-file version_info.txt
+          --collect-all pymupdf smartpdfeditor.py
+
+      - name: 폴더형 점검 · 포터블 zip 만들기
+        if: steps.ver.outputs.skip != '1'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist_dir\smartpdfeditor\smartpdfeditor.exe -ArgumentList "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "폴더형 selftest 실패: 종료코드 $($p.ExitCode)" }
+          Compress-Archive -Path dist_dir\smartpdfeditor -DestinationPath dist\smartpdfeditor_portable.zip -Force
+          Get-Item dist\smartpdfeditor_portable.zip | Select-Object Name, Length
+
       - name: 설치 마법사 만들기 (사용자 폴더 설치 · 바탕화면 · 시작프로그램)
         if: steps.ver.outputs.skip != '1'
         shell: pwsh
@@ -105,4 +122,5 @@ jobs:
           files: |
             dist/smartpdfeditor.exe
             dist/smartpdfeditor_setup.exe
+            dist/smartpdfeditor_portable.zip
             LICENSE

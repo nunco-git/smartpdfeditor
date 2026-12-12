@@ -37,7 +37,7 @@ Name: "desktopicon"; Description: "바탕화면에 바로가기 만들기"; Grou
 Name: "startup"; Description: "Windows 시작할 때 자동으로 실행 (시작프로그램 등록)"; GroupDescription: "바로가기:"; Flags: unchecked
 
 [Files]
-Source: "..\dist\{#ExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist_dir\smartpdfeditor\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\스마트PDF Editor.lnk"; Filename: "{app}\{#ExeName}"
@@ -48,6 +48,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#ExeName}"; Description: "{#AppName} 지금 실행"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#ExeName}"; Flags: nowait skipifnotsilent
 
 [Code]
 procedure CurPageChanged(CurPageID: Integer);
