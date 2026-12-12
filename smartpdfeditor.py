@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.88"
+APP_VER = "1.0.89"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3571,11 +3571,19 @@ class PageTools:
             self.rect_hook = None
             self._rh = None
             self.cv.delete("sel")
+            self._ffm_stop()
             try:
                 self.cv.configure(cursor="")
             except Exception:
                 pass
             self.status.set("클릭 입력을 끝냈습니다.")
+
+    def _ffm_stop(self):
+        st = getattr(self, "_ffm", None)
+        if st:
+            st["on"] = False
+            self._ffm_close_entry(commit=False)
+            self.cv.delete("ffbox")
 
     # ───────── 4. 쪽 정리 ─────────
     def organize_dialog(self):
@@ -4256,6 +4264,149 @@ class PageTools:
             recs.append((self.path, p, fitz.Rect(rect), opt))
         del recs[:-200]
         self._pt_finish([p], "칸에 넣었습니다. 글자를 다시 클릭하면 내용·정렬을 고칠 수 있습니다. (Ctrl+Z 되돌리기)")
+
+    # ───────── 신청서 바로 입력 (팝업 없이 PDF 위에서 직접) ─────────
+    def form_inline_start(self):
+        """칸을 파란 테두리로 보여 주고, 칸을 클릭하면 그 자리에서 바로 입력 (Tab = 다음 칸, 체크칸은 클릭하면 √)"""
+        if not self._pt_need_doc():
+            return
+        self.end_click_hook()
+        self._ffm = {"on": True, "cache": {}, "entry": None, "undo_n": len(self.undo)}
+        self.set_click_hook(self._ffm_click, "신청서 바로 입력: 파란 칸을 클릭해 입력하세요. (Enter/Tab = 다음 칸 · 체크칸은 클릭 · "
+                                             "표시 없는 빈 칸도 클릭하면 입력 · Esc = 끝내기)")
+        self._ffm_tick()
+
+    def _ffm_fields(self, p):
+        st = self._ffm
+        if p not in st["cache"]:
+            try:
+                st["cache"][p] = self.detect_form_fields(p, False)
+            except Exception:
+                st["cache"][p] = []
+        return st["cache"][p]
+
+    def _ffm_tick(self):
+        st = getattr(self, "_ffm", None)
+        if not st or not st["on"] or not self.doc:
+            return
+        try:
+            if len(self.undo) != st["undo_n"]:             # 되돌리기·다시 하기 등으로 내용이 바뀌면 다시 찾음
+                st["undo_n"] = len(self.undo)
+                st["cache"].clear()
+                self.cv.delete("ffbox")
+            for p in list(self.imgs):
+                if p in self.slots and not self.cv.find_withtag(f"ffbox{p}"):
+                    for f in self._ffm_fields(p):
+                        x0, y0, x1, y1 = self.page_to_canvas_rect(p, f["rect"])
+                        if f.get("kind") == "check":
+                            self.cv.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#f08c00", width=2, tags=("ffbox", f"ffbox{p}"))
+                        else:
+                            self.cv.create_rectangle(x0, y0, x1, y1, outline="#2b6cb0", width=1, dash=(3, 2), fill="#cfe3ff",
+                                                     stipple="gray25", tags=("ffbox", f"ffbox{p}"))
+                    if not self.cv.find_withtag(f"ffbox{p}"):
+                        self.cv.create_line(0, 0, 0, 0, tags=("ffbox", f"ffbox{p}"))     # 칸이 없는 쪽도 '그렸음' 표시
+        except tk.TclError:
+            pass
+        self.root.after(500, self._ffm_tick)
+
+    def _ffm_close_entry(self, commit=True):
+        st = getattr(self, "_ffm", None)
+        if not st or not st.get("entry"):
+            return
+        e = st["entry"]
+        st["entry"] = None
+        if commit and not e["done"]:
+            e["commit"]()
+        else:
+            e["done"] = True
+            try:
+                self.cv.delete(e["win"])
+                e["ent"].destroy()
+            except tk.TclError:
+                pass
+
+    def _ffm_click(self, p, pt):
+        st = self._ffm
+        self._ffm_close_entry(commit=True)
+        page = self.doc[p]
+        flds = self._ffm_fields(p)
+        for f in flds:
+            if f.get("kind") == "check" and fitz.Rect(f["rect"]).x0 - 3 <= pt.x <= f["rect"].x1 + 3 and f["rect"].y0 - 3 <= pt.y <= f["rect"].y1 + 3:
+                self.push_undo()
+                self.draw_check_mark(page, f["rect"])
+                st["cache"].pop(p, None)
+                self.cv.delete(f"ffbox{p}")
+                self._pt_finish([p], f"'{f['label']}' 에 체크했습니다. (Ctrl+Z 되돌리기)")
+                st["undo_n"] = len(self.undo)
+                return
+        hit = next((f for f in flds if f.get("kind") != "check" and pt in fitz.Rect(f["rect"])), None)
+        if hit is None:                                   # 못 찾은 빈 칸도 클릭하면 그 칸에 입력
+            cell = self.cell_rect_at(page, pt, lenient=True)
+            if cell is not None:
+                inner = fitz.Rect(cell.x0 + 1, cell.y0 + 1, cell.x1 - 1, cell.y1 - 1)
+                with unrotated(page):
+                    blank = not page.get_text("text", clip=inner).strip()
+                if blank:
+                    hit = {"label": "", "rect": cell, "size": 11}
+        if hit is None:
+            self.status.set("입력칸이 아닙니다. 파란 칸이나 빈 칸을 클릭하세요. (범위를 끌어서 쓰려면 ✎ 수정 도구)")
+            return
+        self._ffm_open_entry(p, hit)
+
+    def _ffm_open_entry(self, p, f):
+        st = self._ffm
+        x0, y0, x1, y1 = self.page_to_canvas_rect(p, f["rect"])
+        px = max(9, min(26, int(round(max(8.0, min(14.0, f["size"])) * self.zoom))))
+        ent = tk.Entry(self.cv, font=("맑은 고딕", -px), relief="solid", bd=1, bg="#fffde7", fg="#000000",
+                       highlightthickness=2, highlightbackground="#2b6cb0", insertbackground="#000")
+        win = self.cv.create_window(x0, y0, window=ent, anchor="nw", width=max(40, int(x1 - x0)), height=max(int(y1 - y0), px + 8))
+        e = {"ent": ent, "win": win, "done": False}
+        self.status.set(f"'{f['label']}' 입력 중… Enter/Tab = 적용하고 다음 칸, Esc = 취소" if f["label"] else "입력 중… Enter = 적용, Esc = 취소")
+
+        def commit(go_next=False):
+            if e["done"]:
+                return
+            txt = ent.get()
+            e["done"] = True
+            st["entry"] = None
+            try:
+                self.cv.delete(win)
+                ent.destroy()
+            except tk.TclError:
+                pass
+            if txt.strip():
+                try:
+                    self.push_undo()
+                    opt = dict(text=txt, size=max(8.0, min(14.0, f["size"])), color=(0, 0, 0), color_name="검정",
+                               align=0, align_name="왼쪽", valign="가운데", fit=True, erase=False)
+                    self.put_text_in_cell(p, f["rect"], opt)
+                    st["cache"].pop(p, None)
+                    self.cv.delete(f"ffbox{p}")
+                    self._pt_finish([p], "입력했습니다. (Ctrl+Z 되돌리기) 다음 칸을 클릭하세요.")
+                    st["undo_n"] = len(self.undo)
+                except Exception as ex:
+                    messagebox.showerror(APP, f"입력 실패:\n{ex}")
+            if go_next:
+                fl = [g for g in self._ffm_fields(p) if g.get("kind") != "check"]
+                after = [g for g in fl if (round(g["rect"].y0 / 4), g["rect"].x0) > (round(f["rect"].y0 / 4), f["rect"].x0)
+                         and not (g["rect"] & f["rect"]).get_area() > 0.5 * g["rect"].get_area()]
+                if after:
+                    self.root.after(30, lambda: self._ffm_open_entry(p, after[0]))
+        e["commit"] = commit
+        st["entry"] = e
+        ent.bind("<Return>", lambda ev: (commit(True), "break")[1])
+        ent.bind("<KP_Enter>", lambda ev: (commit(True), "break")[1])
+        ent.bind("<Tab>", lambda ev: (commit(True), "break")[1])
+        ent.bind("<Escape>", lambda ev: (self._ffm_close_entry(commit=False), "break")[1])
+        ent.focus_set()
+        try:                                              # 칸이 화면 밖이면 보이게 스크롤
+            vt, vb = self.cv.canvasy(0), self.cv.canvasy(self.cv.winfo_height())
+            if y0 < vt + 20 or y1 > vb - 20:
+                sr = [float(v) for v in str(self.cv.cget("scrollregion")).split()]
+                if len(sr) == 4 and sr[3] > sr[1]:
+                    self.cv.yview_moveto(max(0.0, (y0 - self.cv.winfo_height() * 0.3 - sr[1]) / (sr[3] - sr[1])))
+        except (tk.TclError, ValueError):
+            pass
 
     # ───────── 신청서 칸 자동 찾기 · 한꺼번에 채우기 ─────────
     def detect_form_fields(self, p, split=False):
@@ -5269,7 +5420,8 @@ class App(PageTools):
         pm.add_command(label="쪽 번호 · 머리글/바닥글 넣기...", command=self.headfoot_dialog)
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
-        pm.add_command(label="신청서 칸 자동 찾기 · 채우기...", command=self.form_fill_dialog)
+        pm.add_command(label="신청서 바로 입력 (PDF에 직접 쓰기)", command=self.form_inline_start)
+        pm.add_command(label="신청서 칸 자동 찾기 · 목록으로 채우기...", command=self.form_fill_dialog)
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
