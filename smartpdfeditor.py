@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.99"
+APP_VER = "1.0.100"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4734,6 +4734,7 @@ class PageTools:
         return self._ffm_active() and bool(self._ffm_page_fields(p))
 
     def _ffm_free_entry(self, p, rect=None, pt=None):
+        drag = rect is not None
         """신청서 쪽에서 감지되지 않은 칸(빈 칸 클릭 · 끌어서 정한 범위)에도 같은 방식으로 바로 입력. 입력할 수 있었으면 True"""
         page = self.doc[p]
         if rect is None:
@@ -4745,7 +4746,13 @@ class PageTools:
                 if page.get_text("text", clip=rect).strip():
                     return False
         r = fitz.Rect(rect)
-        self._ffm_open_entry(p, {"label": "", "rect": r, "size": max(8.0, min(11.0, r.height * 0.7))})
+        f = {"label": "", "rect": r, "size": max(8.0, min(11.0, r.height * 0.7))}
+        if drag:                                       # 끌어서 정한 범위: 기존 내용은 불러와 고치고, 새로 쓸 때 지우고 덮어씀
+            old, style = self.infer_cell_style(self.doc[p], r)
+            f.update(initial=old, erase=True, style=style)
+            if style.get("size"):
+                f["size"] = float(style["size"])
+        self._ffm_open_entry(p, f)
         return True
 
     def _ffm_open_entry(self, p, f):
@@ -4757,7 +4764,11 @@ class PageTools:
                        highlightthickness=2, highlightbackground="#2b6cb0", insertbackground="#000")
         win = self.cv.create_window(x0, y0, window=ent, anchor="nw", width=max(40, int(x1 - x0)), height=max(int(y1 - y0), px + 8))
         e = {"ent": ent, "win": win, "done": False}
-        self.status.set(f"'{f['label']}' 입력 중… Enter/Tab = 적용하고 다음 칸, Esc = 취소" if f["label"] else "입력 중… Enter = 적용, Esc = 취소")
+        if f.get("initial"):
+            ent.insert(0, f["initial"])
+            ent.select_range(0, "end")
+        self.status.set("범위 입력 중… 범위 안의 기존 내용은 지우고 덮어씁니다. Enter = 적용, Esc = 취소" if f.get("erase") else
+                        f"'{f['label']}' 입력 중… Enter/Tab = 적용하고 다음 칸, Esc = 취소" if f["label"] else "입력 중… Enter = 적용, Esc = 취소")
 
         def commit(go_next=False):
             if e["done"]:
@@ -4770,11 +4781,15 @@ class PageTools:
                 ent.destroy()
             except tk.TclError:
                 pass
-            if txt.strip():
+            if txt.strip() or (f.get("erase") and f.get("initial")):          # 비워서 확인하면 기존 내용만 지움
                 try:
                     self.push_undo()
-                    opt = dict(text=txt, size=max(8.0, min(14.0, f["size"])), color=(0, 0, 0), color_name="검정",
-                               align=0, align_name="왼쪽", valign="가운데", fit=True, erase=False)
+                    sty = f.get("style") or {}
+                    cn, an_, va_ = sty.get("color", "검정"), sty.get("align", "왼쪽"), sty.get("valign", "가운데")
+                    opt = dict(text=txt, size=max(8.0, min(14.0, f["size"])) if not sty.get("size") else float(sty["size"]),
+                               color=PageTools.HF_COLORS.get(cn, (0, 0, 0)), color_name=cn,
+                               align={"왼쪽": 0, "가운데": 0.5, "오른쪽": 1}.get(an_, 0), align_name=an_, valign=va_,
+                               fit=True, erase=bool(f.get("erase")))
                     self.put_text_in_cell(p, f["rect"], opt)
                     st["cache"].pop(p, None)
                     self.cv.delete(f"ffbox{p}")
