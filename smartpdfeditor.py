@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.02"
+APP_VER = "1.1.03"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3658,9 +3658,21 @@ class PageTools:
                   foreground="#1a5fb4").pack(anchor="w")
         cv = tk.Canvas(top, width=W, height=H, bg="#ffffff", highlightthickness=1, highlightbackground="#888", cursor="pencil")
         cv.pack(pady=6)
-        mx, my = int(W * 0.04), int(H * 0.12)
-        cv.create_rectangle(mx, my, W - mx, H - my, outline="#4c6ef5", dash=(5, 4))
-        cv.create_line(mx + 10, H - my - 18, W - mx - 10, H - my - 18, fill="#e0e4f0")
+        # 서명할 칸(점선)과 같은 가로세로 비율로 그림 — 이 점선 안에서만 쓸 수 있고, 밖으로는 나가지 않음
+        asp = max(0.5, min(aspect, 12.0))
+        bw = min(W - 40.0, (H - 40.0) * asp)
+        bh = bw / asp
+        bx0, by0 = (W - bw) / 2, (H - bh) / 2
+        bx1, by1 = bx0 + bw, by0 + bh
+        cv.create_rectangle(0, 0, W, by0, fill="#eef0f6", outline="")
+        cv.create_rectangle(0, by1, W, H, fill="#eef0f6", outline="")
+        cv.create_rectangle(0, by0, bx0, by1, fill="#eef0f6", outline="")
+        cv.create_rectangle(bx1, by0, W, by1, fill="#eef0f6", outline="")
+        cv.create_rectangle(bx0, by0, bx1, by1, outline="#4c6ef5", dash=(5, 4), width=2)
+        cv.create_text(bx0 + 6, by0 + 4, anchor="nw", text="이 칸 안에만 서명이 들어갑니다", fill="#8b95c9", font=("맑은 고딕", 9))
+
+        def clamp(x, y):
+            return min(max(x, bx0), bx1), min(max(y, by0), by1)
         opt = ttk.Frame(top)
         opt.pack(fill="x")
         pen_v, w_v, raw_v, save_v = tk.StringVar(value="붓펜"), tk.StringVar(value="보통"), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
@@ -3704,7 +3716,8 @@ class PageTools:
 
         def down(e):
             st["stamp"] = None
-            st["cur"] = [(e.x, e.y, e.time)]
+            x, y = clamp(e.x, e.y)
+            st["cur"] = [(x, y, e.time)]
             st["strokes"].append(st["cur"])
 
         def move(e):
@@ -3712,10 +3725,11 @@ class PageTools:
             if c is None:
                 return
             x0, y0, _t = c[-1]
-            if abs(e.x - x0) + abs(e.y - y0) < 2:
+            ex, ey = clamp(e.x, e.y)                      # 칸 밖으로 나가면 칸 가장자리에 멈춤
+            if abs(ex - x0) + abs(ey - y0) < 2:
                 return
-            cv.create_line(x0, y0, e.x, e.y, width=2, fill="#111", capstyle="round", tags="ink")
-            c.append((e.x, e.y, e.time))
+            cv.create_line(x0, y0, ex, ey, width=2, fill="#111", capstyle="round", tags="ink")
+            c.append((ex, ey, e.time))
 
         def up(e):
             st["cur"] = None
@@ -3810,8 +3824,7 @@ class PageTools:
         def apply(png):
             page = self.doc[p]
             self.push_undo()
-            pad_x, pad_y = r.width * 0.08, r.height * 0.12
-            rr = fitz.Rect(r.x0 - pad_x, r.y0 - pad_y, r.x1 + pad_x, r.y1 + pad_y)
+            rr = fitz.Rect(r.x0 + 0.5, r.y0 + 0.5, r.x1 - 0.5, r.y1 - 0.5)       # 서명 칸 안에만 (밖으로 넘치지 않음)
             with unrotated(page):
                 page.insert_image(rr, stream=png, keep_proportion=True, overlay=True)
             self._ffm_state()["cache"].pop(p, None)
@@ -8389,6 +8402,7 @@ class App(PageTools):
         "⑤ 손글씨 서명\n"
         "    '서명·(인)·날인'이 적힌 칸은 보라색 ✍ 서명 칸 — 누르면 서명판이 열립니다.\n"
         "    다른 곳은 도구 옆 [✍ 서명] 단추 → 칸 클릭(또는 끌기), 또는 오른쪽 클릭 → '여기에 서명하기'\n"
+        "    서명판의 점선 = 서명 칸 크기 그대로 — 점선 밖으로는 써지지 않고, 칸 밖으로 넘치지 않습니다.\n"
         "    마우스·펜·터치로 쓰고 [서명 넣기] — 펜(붓펜·볼펜·만년필)·굵기·🎲 다른 느낌·쓴 그대로 선택,\n"
         "    🔴 도장 이미지(사진·저장된 도장) 사용, '이 서명을 저장해 두기'로 다음에 불러 쓰기\n"
         "\n"
