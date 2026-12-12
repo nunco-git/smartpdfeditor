@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.08"
+APP_VER = "1.1.09"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -417,7 +417,7 @@ HELP_SECTIONS = [
         "'서명·(인)·날인'이 적힌 칸은 보라색 ✍ 로 표시되고, 누르면 서명판이 열립니다. 다른 곳은 [✍ 서명] 단추(수정 도구 옆) 후 칸을 클릭·끌기, 또는 오른쪽 클릭 → [여기에 서명하기].",
         "마우스·펜·터치로 쓰고 [✔ 서명 넣기]를 누르면 칸에 꼭 맞게 들어갑니다. 펜(붓펜·볼펜·만년필·무작위) · 굵기 · 🎲 다른 느낌 · 쓴 그대로 · ↶ 한 획 지우기 · 미리보기.",
         "📱 휴대폰으로 서명: 서명판의 [📱 휴대폰으로 서명]을 누르면 QR 이 뜹니다. 폰 카메라로 찍어 나온 화면에 손가락·펜으로 쓰고 [PC로 보내기]를 누르면 PC 서명판에 들어오고, 펜·굵기를 다시 골라 [서명 넣기]를 누르면 됩니다. (PC와 폰이 같은 네트워크일 필요는 없고 인터넷만 되면 됩니다. 서명은 전달 후 서버에서 바로 지워집니다)",
-        "🔴 저장된 서명·도장 불러오기: 저장해 둔 서명이나 사진 파일을 같은 판에서 쓸 수 있습니다. 서명을 쓴 뒤 [💾 이 서명 저장]을 누르면 목록에 보관되고, 다른 PDF에서도 불러 쓸 수 있습니다. 서명은 PDF에 그림으로 들어가며 Ctrl+Z 로 되돌립니다.",
+        "🔴 저장된 서명·도장 불러오기: 저장해 둔 서명이나 사진 파일을 같은 판에서 쓸 수 있습니다. 서명을 쓴 뒤 [💾 이 서명 저장]을 누르면 목록에 보관되고, 다른 PDF에서도 불러 쓸 수 있습니다. 서명 칸 왼쪽에 이름이 적혀 있으면 [이름] 칸에 자동으로 들어가 그 이름으로 저장되며, 불러오기 창에서는 서명 그림이 이름·날짜와 함께 목록으로 나오고 이름으로 검색할 수 있습니다. 서명은 PDF에 그림으로 들어가며 Ctrl+Z 로 되돌립니다.",
         ("소", "색칠 — 형광펜"),
         "글자를 클릭하거나 영역을 끌어서 칠합니다.",
         "색: 빠른 색 4가지 · [색상표 ▾] 24가지 · '다른 색 직접 고르기'",
@@ -2526,6 +2526,15 @@ class Tooltip:
             self.tip = None
 
 
+def stamp_label(fn):
+    """저장된 서명 파일명 → (이름, '2026-12-12 22:56'). 규칙에 안 맞는 파일은 (파일명, '')"""
+    stem = os.path.splitext(fn)[0]
+    m = re.fullmatch(r"서명_(?:(.+)_)?(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})\d{2}", stem)
+    if not m:
+        return stem, ""
+    return (m.group(1) or ""), f"{m.group(2)}-{m.group(3)}-{m.group(4)} {m.group(5)}:{m.group(6)}"
+
+
 def click_tip(widget, title, desc, ms=5000):
     """아이콘을 눌렀을 때 이름과 설명을 말풍선으로 잠깐 보여 줌 (다른 곳을 누르거나 5초 뒤 사라짐)"""
     old = getattr(click_tip, "cur", None)
@@ -3838,6 +3847,7 @@ class PageTools:
         opt = ttk.Frame(top)
         opt.pack(fill="x")
         pen_v, w_v, raw_v, save_v = tk.StringVar(value="붓펜"), tk.StringVar(value="보통"), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        name_v = tk.StringVar(value=who)                       # 저장할 때 붙는 이름 (서명 칸 왼쪽의 이름을 자동 입력)
         PENS = {"무작위": "r", "붓펜(손글씨체)": "brush", "볼펜": "ball", "만년필": "nib"}
         WK = {"가늘게": 0.65, "보통": 1.0, "굵게": 1.45}
         ttk.Label(opt, text="펜").pack(side="left")
@@ -3919,35 +3929,115 @@ class PageTools:
             refresh()
 
         def pick_stamp():
-            fs = self.stamp_files()
-            m = tk.Menu(dlg, tearoff=0)
+            fs = sorted(self.stamp_files(), reverse=True)
+            dd = Popup(dlg)
+            dd.title("저장된 서명·도장")
+            dd.transient(dlg)
+            dd.geometry("640x470")
+            keep = {"img": {}}
 
-            def use(png):
-                st["stamp"] = png
-                refresh()
+            def back():
+                try:
+                    dd.destroy()
+                except tk.TclError:
+                    pass
+                try:
+                    dlg.grab_set()
+                except tk.TclError:
+                    pass
+
+            def from_file():
+                fp = filedialog.askopenfilename(parent=dd, title="도장·서명 이미지", filetypes=PageTools.IMG_TYPES)
+                if fp:
+                    try:
+                        st["stamp"] = self._pt_png(fp, white_transparent=True)
+                    except Exception as ex:
+                        messagebox.showwarning(APP, f"그림을 읽지 못했습니다.\n{ex}", parent=dd)
+                        return
+                    back()
+                    refresh()
 
             def load(fn):
                 with open(os.path.join(self.stamp_dir(), fn), "rb") as f:
-                    use(f.read())
+                    st["stamp"] = f.read()
+                nm, _ = stamp_label(fn)
+                if nm and not name_v.get():
+                    name_v.set(nm)
+                back()
+                refresh()
 
-            def from_file():
-                fp = filedialog.askopenfilename(parent=dlg, title="도장·서명 이미지", filetypes=PageTools.IMG_TYPES)
-                if fp:
+            def delete(fn):
+                nm, tm = stamp_label(fn)
+                if messagebox.askyesno(APP, f"이 서명을 목록에서 지울까요?\n{nm or '(이름 없음)'}  {tm}", parent=dd):
                     try:
-                        use(self._pt_png(fp, white_transparent=True))
-                    except Exception as ex:
-                        messagebox.showwarning(APP, f"그림을 읽지 못했습니다.\n{ex}", parent=dlg)
-            for fn in sorted(fs, reverse=True)[:25]:                      # 최근 것부터
-                nm = os.path.splitext(fn)[0]
-                if nm.startswith("서명_") and len(nm) >= 15:
-                    nm = "서명 " + nm[3:7] + "-" + nm[7:9] + "-" + nm[9:11] + " " + nm[12:14] + ":" + nm[14:16]
-                m.add_command(label="저장된 것: " + nm, command=lambda f=fn: load(f))
-            if fs:
-                m.add_separator()
-            else:
-                m.add_command(label="(저장된 서명이 없습니다 — 서명 후 [💾 이 서명 저장]을 누르세요)", state="disabled")
-            m.add_command(label="이미지 파일에서 (도장 사진 등)...", command=from_file)
-            m.tk_popup(dlg.winfo_pointerx(), dlg.winfo_pointery())
+                        os.remove(os.path.join(self.stamp_dir(), fn))
+                    except OSError:
+                        pass
+                    draw()
+
+            top2 = ttk.Frame(dd, padding=(8, 8, 8, 0))
+            top2.pack(fill="x")
+            ttk.Label(top2, text="이름 검색").pack(side="left")
+            q = tk.StringVar()
+            ent = ttk.Entry(top2, textvariable=q, width=16)
+            ent.pack(side="left", padx=4)
+            ttk.Button(top2, text="이미지 파일에서 (도장 사진 등)...", command=from_file).pack(side="right")
+            ttk.Label(dd, text="그림을 누르면 서명판에 불러옵니다.", foreground="#666").pack(anchor="w", padx=8)
+            body = ttk.Frame(dd)
+            body.pack(fill="both", expand=True, padx=8, pady=6)
+            cv2 = tk.Canvas(body, bg="#ffffff", highlightthickness=0)
+            sb = ttk.Scrollbar(body, orient="vertical", command=cv2.yview)
+            cv2.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            cv2.pack(side="left", fill="both", expand=True)
+            inner = tk.Frame(cv2, bg="#ffffff")
+            cv2.create_window(0, 0, window=inner, anchor="nw")
+            inner.bind("<Configure>", lambda e: cv2.configure(scrollregion=cv2.bbox("all")))
+            cv2.bind("<MouseWheel>", lambda e: cv2.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+
+            def thumb(fn):
+                if fn not in keep["img"]:
+                    try:
+                        im = tk.PhotoImage(file=os.path.join(self.stamp_dir(), fn))
+                        k = max(1, -(-im.width() // 170), -(-im.height() // 70))
+                        keep["img"][fn] = im.subsample(k, k) if k > 1 else im
+                    except tk.TclError:
+                        keep["img"][fn] = None
+                return keep["img"][fn]
+
+            def draw():
+                for w in inner.winfo_children():
+                    w.destroy()
+                key = q.get().strip()
+                cur = [f for f in sorted(self.stamp_files(), reverse=True) if key in os.path.splitext(f)[0]]
+                if not cur:
+                    tk.Label(inner, bg="#ffffff", fg="#888", pady=30, padx=20, justify="left",
+                             text="저장된 서명이 없습니다." if not key else "찾는 이름의 서명이 없습니다.").grid(row=0, column=0)
+                for n, fn in enumerate(cur[:60]):
+                    nm, tm = stamp_label(fn)
+                    cell = tk.Frame(inner, bg="#ffffff", highlightbackground="#d0d5e0", highlightthickness=1)
+                    cell.grid(row=n // 3, column=n % 3, padx=5, pady=5, sticky="n")
+                    im = thumb(fn)
+                    b = tk.Button(cell, image=im, text="" if im else "(미리보기 없음)", bg="#ffffff", relief="flat", bd=0,
+                                  cursor="hand2", width=170 if not im else 0, height=70 if not im else 0,
+                                  command=lambda f=fn: load(f))
+                    b.pack(padx=4, pady=(4, 0))
+                    tk.Label(cell, text=nm or "(이름 없음)", bg="#ffffff", font=("맑은 고딕", 10, "bold")).pack()
+                    row = tk.Frame(cell, bg="#ffffff")
+                    row.pack(fill="x", padx=4, pady=(0, 3))
+                    tk.Label(row, text=tm, bg="#ffffff", fg="#777", font=("맑은 고딕", 8)).pack(side="left")
+                    tk.Button(row, text="삭제", bg="#ffffff", fg="#b02a2a", relief="flat", bd=0, cursor="hand2",
+                              font=("맑은 고딕", 8), command=lambda f=fn: delete(f)).pack(side="right")
+            q.trace_add("write", lambda *a: draw())
+            draw()
+            ttk.Button(dd, text="닫기", command=back).pack(pady=(0, 8))
+            dd.protocol("WM_DELETE_WINDOW", back)
+            dd.bind("<Escape>", lambda e: back())
+            ent.focus_set()
+            try:
+                dd.grab_set()
+            except tk.TclError:
+                pass
 
         def from_phone(strokes):
             st["stamp"] = None
@@ -3974,7 +4064,9 @@ class PageTools:
         ttk.Button(bt, text="다시 쓰기", command=clear).pack(side="left", padx=4)
         ttk.Button(bt, text="🔴 저장된 서명·도장 불러오기", command=pick_stamp).pack(side="left")
         ttk.Button(bt, text="💾 이 서명 저장", command=lambda: save_now()).pack(side="left", padx=(6, 0))
-        ttk.Checkbutton(bt, text="넣을 때 같이 저장", variable=save_v).pack(side="left", padx=10)
+        ttk.Checkbutton(bt, text="넣을 때 같이 저장", variable=save_v).pack(side="left", padx=(10, 2))
+        ttk.Label(bt, text="이름").pack(side="left", padx=(6, 2))
+        ttk.Entry(bt, textvariable=name_v, width=9).pack(side="left")
 
         def cur_png():
             refresh()
@@ -3986,7 +4078,8 @@ class PageTools:
         def save_png(png):
             """저장된 서명 목록(stamps 폴더)에 추가. 성공하면 True"""
             try:
-                fn = "서명_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + ".png"
+                nm = re.sub(r'[\\/:*?"<>|_\s]+', "", name_v.get())[:20]
+                fn = "서명_" + (nm + "_" if nm else "") + datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + ".png"
                 with open(os.path.join(self.stamp_dir(), fn), "wb") as f:
                     f.write(png)
                 return True
@@ -4021,10 +4114,40 @@ class PageTools:
         dlg._sig = st
         return dlg
 
+    NAME_NOT = {"성명", "이름", "서명", "인", "성", "명", "직위", "직책", "직급", "소속", "부서", "연락처", "전화", "전화번호",
+                "주소", "생년월일", "날짜", "일자", "확인", "본인", "대표자", "신청인", "작성자", "담당자", "관계", "비고", "서명또는인", "직원", "대리인", "위임자", "수임자", "보호자", "가족", "입소자", "이용자", "종사자", "근로자", "성별", "나이", "연령"}
+
+    def _name_left_of(self, p, r):
+        """서명 칸 왼쪽(같은 줄)에 적힌 이름(한글 2~4자)을 찾아 돌려줌. 없으면 ''"""
+        page = self.doc[p]
+        ws = []
+        for x0, y0, x1, y1, w, *_ in page.get_text("words"):
+            cy = (y0 + y1) / 2
+            if r.y0 - 3 <= cy <= r.y1 + 3 and x1 <= r.x0 + 3:
+                ws.append((x0, x1, w))
+        ws.sort()
+        cells, cur, last = [], [], None
+        for x0, x1, w in ws:                                  # 간격이 벌어지면 다른 칸의 글자로 봄
+            if last is not None and x0 - last > 14:
+                cells.append(cur)
+                cur = []
+            cur.append(w)
+            last = x1
+        if cur:
+            cells.append(cur)
+        for c in reversed(cells):                             # 서명 칸에 가장 가까운 칸부터
+            s = "".join(c).replace(" ", "")
+            if re.fullmatch(r"[가-힣]{2,4}", s) and s not in self.NAME_NOT:
+                return s
+        return ""
+
     def sign_open(self, p, rect, label=""):
         """p쪽의 rect(서명 칸)에 서명판을 열어, 서명하면 칸에 꼭 맞게 넣음"""
         r = fitz.Rect(rect)
-        who = ""
+        try:
+            who = self._name_left_of(p, r)
+        except Exception:
+            who = ""
         aspect = max(0.8, r.width / max(1.0, r.height))
 
         def apply(png):
