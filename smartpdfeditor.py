@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.90"
+APP_VER = "1.0.91"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -2191,6 +2191,8 @@ ICON_DATA = {
 }
 ICON_DATA["light"]["t_cell"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAB4UlEQVR4nM2Uz2pTQRjFz5mZm5gmaSGLggufQBeiUCwEbqtpSKDgquADia/gQ7gSBVOI4Gy7cpWlmy7ctMb849Lk3jkuyo1pSIrxD3hWw8x8vzl8nPmAvyyuWf+O9If1q5W7Yhw/3ymVrkKSVMMmgFJpZJKkaLx/OwAgAkCjcbITOPkM8i6J4iZACVeQvhqVH3a7bwYOAJwbaRrMPUBnkj4CtJJudUrSAMoAPgOx5+xIAOAAIEmS4O5UbJaF95+6H15t4vCg0U6sNftJkoQ5MJcxrMRx7ADAe5/eBsrvGcPK4v4NoKTgvU+bzWat0TjJgP5aoFRxtVr0/XIwzhYT55bupQAwg+0ZOylLkVblU2KICsFcXAyf0HJMtx64IObnKwKv2boYLwOv+5JN70dRNOucdoarih4fH29VRmFrd3e7fzkYv5B0EzD3RJo4jl29Xu+f9nrFw6P2S9KU8l8lBVkbcTbFa+/ffYnj2Nhi2a51GILG3vvUew8AydOj9gMS2xIkiQADKeMyBQDBex8OGu2xtT+7QgBotVrb02C+ATgDroMNKJM4BJe7FQCxQrIwDzawVzCh1ul0hg4A0rRKcHIO8hHJ/fwtrpw/DmD+BvOvd56mVeJfDIdNan9J//+A/QGf99X4o2+o5gAAAABJRU5ErkJggg=="
 ICON_DATA["dark"]["t_cell"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAABKklEQVR4nM2UMU7DQBBF3zgWKCHCEj0ngIoCQU3LAag4DeIKXISWkiYHoISCAwRQpAQl3k/BrLHMYmPJSHxpJe+u5+2f2dHCwLL4Icnaf+0AmWkQR9/AfLkrgOCjjzIfr5VLSYWkJ0kr9dfKYwuA3E8RsA/MgDtg9AunGVACZ8CxMypgcMitmV33yVfSEjiNBvLG/lRSzuetbTpAMXZaX28Cg5ltJO1JKjvM5cCLp/0jMLp6AHa8Lqn+DF7DE2DRBky5SAHXbQGp+QGwNrO3VJCkCTAB5sBFGzDzYs+BbUlXwLjOcsc3wKOnPWoDLmq3u5R0COzWQLF2wcwCECQlaxib9FzS2E8tgfvYsA1dStqqNXbpjApowDNw5E3aR+8ea/zZ4zCk/v8D+wF5gbC8diSc1wAAAABJRU5ErkJggg=="
+ICON_DATA["light"]["t_form"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAABy0lEQVR4nJ2V3ytDYRjH50f8D/wDKDdu3Sl3coGxUjPmwtZkiBvMITVl8Q9IKwwlv4ryMy40W7IxMeXGzDCtna3ZYna+zuNX5Ji9e+rTOfV83+/7PKfzPq9M9i04jstUNOny6pr1hfLG1qJkkKZS1NIamVRQokbVplWo2z1KTVdIJPwPIYW6zSNvaNVImlJlJFjb3IPXd5cSpKU1VOkvQ2qBdiVhqnF9cwulppuvVukKkhoKAnB+zWP/7F4SygkshomEgPZxO0r0K5J0TtiREHdlqtDt5WF1+yW58DJWSBGJxRGMPElCOaZvSC0bph0o71uXhLM42Ftesl7BtHj6k4UT8enC8sEVe8u0gIy/eI4iZjMifrP/kWUwPPPw6BfbMkwfvTFkscE1p0VwNAeRhQoI8Sib4ZbTh9LuVfROHoKbOoDZWA//SDbC5mK8PLjYf2wylBtmENjowOOOHsGxXATGC/Did6Z3UshwqKcJAVMWgqYMHBvzYZmfT//obVPLegtmB8rgGs5HbecIBmcd6Rv6+Ri2j32wnlzi/PTw7d0tnl8mw/TG1+7f4+t9wOq0JGgQd1W2iEM2CaQhbdVfA/bTlCqlFlJB6gp4BVPfbZ9scSGtAAAAAElFTkSuQmCC"
+ICON_DATA["dark"]["t_form"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAB2UlEQVR4nK2Uv0sbYRjHEzs56OTS/AWxFH+MdRUSxYJ2sGMFO1Xs0kkEc+cgxYrgoqVmcHFpVMr7vBaKo17OpYTcuSTqGYlbdVRry+W+fZ+gJdbLNSe+8B2O93k+z/N9eO+JRGoOgCajUI7t7h23b+cOngSJY4xcOcY5Eb/DF1nLGTNtxzEt56RBOYblvPGFcmccYNoH46Zdijei3fzh26x16Bi5QuwOkC1kuapdjPta8DmBObcugaj+FV0aIeEn/Qu6OKZh4HAGjzThrankyzr6rKu5hepwSqJzWqLXT5pAR6gO+VtbRasu0eanWYGWUDOsWiakVSfHfkoJbzmcZR1NKYGRlMRsrXSqzCngB03iVWjLnFArmMPNkH0T2Ez0AJFoKMtTAt1sq2pbaYYu0iXxjkDJX55MEjLPmkMB1eCHNPLOlMWVGfq5YoqPpy4NwKOkrTp8WtdVEHCefpQv6OViRSQXQH1XLj3fh0x0Bo4pCPiN1l2P+j1l0zul18jQzic12Oi9gNMCg+/F+e88zblnNFpJU9HVRGXp3sDJDTxWz2ZwSZaGtuTGCy7Af05Qzh2gUShcr6+jh1lffxesVV2wZTPfgBhWb8HeQLkaW/hvh9+LcY79F/YHOpIRJGbDotgAAAAASUVORK5CYII="
 
 # 프로그램 아이콘 (스마트클립 색: 주황 바탕 · 흰 문서 · 갈색 PDF 띠) — 창 제목줄·작업표시줄용
 APP_ICON_PNG = {
@@ -5356,6 +5358,10 @@ class App(PageTools):
             rb.pack(side="left", padx=0)
             Tooltip(rb, tips[k])
             self.tool_rbs[k] = rb
+        fb = ttk.Button(self.toolbtns, text="신청서", style="Toolbutton", compound="image", command=self.form_inline_start)
+        self.set_icon(fb, "t_form", "top")
+        fb.pack(side="left", padx=(0, 0), after=self.tool_rbs["edit"])         # ✎ 글자수정 바로 옆
+        Tooltip(fb, "신청서 바로 입력 — 입력칸(파란 칸)을 클릭해 PDF에 바로 쓰기 · Tab = 다음 칸 · 체크칸은 클릭 · 빈 칸도 클릭하면 입력 (Esc)")
         # 도구 옵션(펼침메뉴 등)은 이 바로가기 왼쪽에 보임: 병합 · 용량 줄이기 · 문서(워드·엑셀·한글) 변환 · 그림 변환
         self.quick = ttk.Frame(self.toolarea)
         ttk.Separator(self.quick, orient="vertical").pack(side="left", fill="y", padx=3)
