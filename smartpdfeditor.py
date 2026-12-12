@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.03"
+APP_VER = "1.1.04"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -378,6 +378,7 @@ HELP_SECTIONS = [
         "한 쪽씩 · 연속 스크롤 · 2쪽 · 3쪽 · 4쪽 나란히",
         ("소", "맞춤 · 확대"),
         ("키", "Ctrl+1  /  Ctrl+2", "가로맞춤(폭에 맞춤)  /  세로맞춤(한 쪽 전체)"),
+        ("키", "Ctrl+3  /  Ctrl+4", "가로맞춤·세로맞춤 (여백 제외) — 쪽의 빈 가장자리를 빼고 내용만 꽉 차게. 한 쪽씩 보기·1열 보기에서 동작 (여러 쪽 나란히·메모 펼침에서는 보통 맞춤)"),
         ("키", "Ctrl+휠  ·  Ctrl + / -", "확대 · 축소"),
         ("키", "Ctrl+0", "실제 크기 100%"),
         ("소", "쪽 이동"),
@@ -480,6 +481,7 @@ HELP_SECTIONS = [
         ("키", "Ctrl+D · Ctrl+B", "즐겨찾기 · 북마크 추가"),
         ("키", "Ctrl+L · Ctrl+R · Ctrl+E", "왼쪽 회전 · 오른쪽 회전 · 원하는 쪽만 저장"),
         ("키", "Ctrl+1 · Ctrl+2 · Ctrl+0", "가로맞춤 · 세로맞춤 · 100%"),
+        ("키", "Ctrl+3 · Ctrl+4", "가로맞춤 · 세로맞춤 (여백 제외)"),
         ("키", "PgUp · PgDn · Home · End · Ctrl+G", "쪽 이동"),
         ("키", "Esc", "글자 수정 도구로 · 창 닫기"),
     ]),
@@ -2215,6 +2217,10 @@ ICON_DATA["light"]["t_cell"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAB
 ICON_DATA["dark"]["t_cell"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAABKklEQVR4nM2UMU7DQBBF3zgWKCHCEj0ngIoCQU3LAag4DeIKXISWkiYHoISCAwRQpAQl3k/BrLHMYmPJSHxpJe+u5+2f2dHCwLL4Icnaf+0AmWkQR9/AfLkrgOCjjzIfr5VLSYWkJ0kr9dfKYwuA3E8RsA/MgDtg9AunGVACZ8CxMypgcMitmV33yVfSEjiNBvLG/lRSzuetbTpAMXZaX28Cg5ltJO1JKjvM5cCLp/0jMLp6AHa8Lqn+DF7DE2DRBky5SAHXbQGp+QGwNrO3VJCkCTAB5sBFGzDzYs+BbUlXwLjOcsc3wKOnPWoDLmq3u5R0COzWQLF2wcwCECQlaxib9FzS2E8tgfvYsA1dStqqNXbpjApowDNw5E3aR+8ea/zZ4zCk/v8D+wF5gbC8diSc1wAAAABJRU5ErkJggg=="
 ICON_DATA["light"]["t_form"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAABy0lEQVR4nJ2V3ytDYRjH50f8D/wDKDdu3Sl3coGxUjPmwtZkiBvMITVl8Q9IKwwlv4ryMy40W7IxMeXGzDCtna3ZYna+zuNX5Ji9e+rTOfV83+/7PKfzPq9M9i04jstUNOny6pr1hfLG1qJkkKZS1NIamVRQokbVplWo2z1KTVdIJPwPIYW6zSNvaNVImlJlJFjb3IPXd5cSpKU1VOkvQ2qBdiVhqnF9cwulppuvVukKkhoKAnB+zWP/7F4SygkshomEgPZxO0r0K5J0TtiREHdlqtDt5WF1+yW58DJWSBGJxRGMPElCOaZvSC0bph0o71uXhLM42Ftesl7BtHj6k4UT8enC8sEVe8u0gIy/eI4iZjMifrP/kWUwPPPw6BfbMkwfvTFkscE1p0VwNAeRhQoI8Sib4ZbTh9LuVfROHoKbOoDZWA//SDbC5mK8PLjYf2wylBtmENjowOOOHsGxXATGC/Did6Z3UshwqKcJAVMWgqYMHBvzYZmfT//obVPLegtmB8rgGs5HbecIBmcd6Rv6+Ri2j32wnlzi/PTw7d0tnl8mw/TG1+7f4+t9wOq0JGgQd1W2iEM2CaQhbdVfA/bTlCqlFlJB6gp4BVPfbZ9scSGtAAAAAElFTkSuQmCC"
 ICON_DATA["dark"]["t_form"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAB2UlEQVR4nK2Uv0sbYRjHEzs56OTS/AWxFH+MdRUSxYJ2sGMFO1Xs0kkEc+cgxYrgoqVmcHFpVMr7vBaKo17OpYTcuSTqGYlbdVRry+W+fZ+gJdbLNSe+8B2O93k+z/N9eO+JRGoOgCajUI7t7h23b+cOngSJY4xcOcY5Eb/DF1nLGTNtxzEt56RBOYblvPGFcmccYNoH46Zdijei3fzh26x16Bi5QuwOkC1kuapdjPta8DmBObcugaj+FV0aIeEn/Qu6OKZh4HAGjzThrankyzr6rKu5hepwSqJzWqLXT5pAR6gO+VtbRasu0eanWYGWUDOsWiakVSfHfkoJbzmcZR1NKYGRlMRsrXSqzCngB03iVWjLnFArmMPNkH0T2Ez0AJFoKMtTAt1sq2pbaYYu0iXxjkDJX55MEjLPmkMB1eCHNPLOlMWVGfq5YoqPpy4NwKOkrTp8WtdVEHCefpQv6OViRSQXQH1XLj3fh0x0Bo4pCPiN1l2P+j1l0zul18jQzic12Oi9gNMCg+/F+e88zblnNFpJU9HVRGXp3sDJDTxWz2ZwSZaGtuTGCy7Af05Qzh2gUShcr6+jh1lffxesVV2wZTPfgBhWb8HeQLkaW/hvh9+LcY79F/YHOpIRJGbDotgAAAAASUVORK5CYII="
+ICON_DATA["light"]["fit_wc"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAABWElEQVR4nGNgwAL277/Ks//UVQkQTQyfINh/7ELG/mMXz+87dimdGD5ug64CbT52OQNsOzVcCFYEtBlEE/QFzPKreAwF2bjv2IX05LyqqODEvJLQrCwMxSAxkFxeRUvKvqMXLhBjOWNIQu4sIH4empCFoRgkBpKLSS9ZvPfIuQy83gY5f++Ri5kxGaXLCBkYkpA3HWQ5XqeBnA/yBtDLm0CagmLSJHWyNsiq5G5jB2EQG+HC0sUgywmGIcgbMenFYBdapM8O0s5af1U7Z32aVtaGdBDbNGNuIEguObdqPUlh6J1c9UM3a81L7ewN/7Sz19+F4A3/QGLeSVU/SA5DhIHrQQbehmK4gWSFIch7YC9nrk8DeRvi5VmBZIchvkghOQwHbzoE5eW8qpaUkPjc4tBQLFkPKAaSS8mvDicqDEF5mZhyjuiChOjCFZQiiLGcaoUryS7E4TIALK67xWyKcZkAAAAASUVORK5CYII="
+ICON_DATA["light"]["fit_hc"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAABMElEQVR4nGNgwAL277/Ks//UVQkQTQyfINh/7ELG/mMXz+87dimdGD5ug64CbT52OQNsOzVcCFYEtBlEByfkaIQk5vljwyA5uOVX8RgKsnHfsQvpIDo4PrcuJCH3FwgHJ+T9BmEYPyQhpxbZcqLCEebCgKSSMKv06QdBGMSGuxDJcsJhCPWGdsMqNq3sDXXa2et/gDCYDRQjykXoYQji62RtkNXO3nARYuC670B8ESSGzXKCYQgVYtTK2qiinbX+jHbWulM6ueuVQWLYLCcaqORuY9fKXn8M6LojyN4lKwzxGUgUwOIN3F4mJwzxRgo5YQhJNuvgyUY7Z30tzNskhyFKws6YfsAqbdoB5IRNlItQ8jKhrEdyXiZUOBAbhkQXrkBMMAzBGqhVuJLsQhwuAwDUVtWzJYAk2wAAAABJRU5ErkJggg=="
+ICON_DATA["dark"]["fit_wc"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAABZ0lEQVR4nGNgwAKyGhp4Sku7JEA0MXyCoLCqPaOoqv18UU1bOjF8nKChYSpPMVAxyHaquBCkCGQziCbkC5jlIBqnoqysBp6Smo703YcvRR27eK/k6tVXGIpBYiC5TbtOphRVtV0gaPn///8Zj124O+vohTvPT129j6EYJAaS23/q2mJQWIIcgdcbRTUdmQdOX19GyMCjF+9OB1rPiNd1kDBsu7Dr6MVNIE2HzlyTrN7wXzZ32392EAaxYQYeOH1jcVFlRybBMAQFNMyFk3Z/Dqrf9P9qw6b/aXWb/qeD2FP2fg0Eye0+emk9SWG4/dSTH82b/72s3/z/X/3G/3fBGMhu3vz3JUiO5DCEG7gJaOCm/7ehGG4gWWEI8h7MyyAM9vIuiJfJCkN8kUJyGA7mdNh+ftOekylHL9wu3n/1KobtIDGQ3J4jl8OJCkOgonS83kCznGAYElu4gg0kxnKqFa6kuhBX4QoACbPWaeLElsQAAAAASUVORK5CYII="
+ICON_DATA["dark"]["fit_hc"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAABMUlEQVR4nGNgwAKyGhp4Sku7JEA0MXyCoLCqPaOoqv18UU1bOjF8nKChYSpPMVAxyHaquBCkCGQziD526b7GiUv3/bHh/WduasAsB9E4DczKauApquxIB9HHLtytO3bx7i8QPnrh7m8QhvGPXLhTi2w5UeEIc+HBC/fCZu79dBCEQWyYC5EtJxiGMG80XP3PVr/pfx0Q/4DiOpAYUS5CD0MQv2XDf1mgIRfrQIZt/P8dxAaJYbOcYBhCRP4zVmz8rwI08AwQn6pZ/18ZJIbNcqJB7rb/7HUb/x0DGnikYRXCu2SFIT4DiQKY3sDtZbLCEF+kkBWG6MmmbvP/WliyITkMkRP2rH2fD8wEYuSETZSLUPIygaxHel4mUDgQHYbEFq5gAwmFIQhQrXAl1YW4ClcAqGvMr+INvE8AAAAASUVORK5CYII="
 
 # 프로그램 아이콘 (스마트클립 색: 주황 바탕 · 흰 문서 · 갈색 PDF 띠) — 창 제목줄·작업표시줄용
 APP_ICON_PNG = {
@@ -5682,6 +5688,10 @@ class App(PageTools):
                            command=self.on_fit)
         vm.add_radiobutton(label="세로맞춤 (한 쪽 전체)", value="height", variable=self.fit, accelerator="Ctrl+2",
                            command=self.on_fit)
+        vm.add_radiobutton(label="가로맞춤 (여백 제외)", value="width_c", variable=self.fit, accelerator="Ctrl+3",
+                           command=self.on_fit)
+        vm.add_radiobutton(label="세로맞춤 (여백 제외)", value="height_c", variable=self.fit, accelerator="Ctrl+4",
+                           command=self.on_fit)
         vm.add_radiobutton(label="직접 배율", value="custom", variable=self.fit, command=self.on_fit)
         vm.add_command(label="확대", accelerator="Ctrl++", command=lambda: self.set_zoom(self.zoom * 1.2))
         vm.add_command(label="축소", accelerator="Ctrl+-", command=lambda: self.set_zoom(self.zoom / 1.2))
@@ -5955,7 +5965,9 @@ class App(PageTools):
         self.zoom_lbl.pack(side="left")
         sbtn("zoom_in", lambda: self.set_zoom(self.zoom * 1.2), "확대 (Ctrl++)")
         ssep()
-        for val, ic, tip in (("width", "fit_w", "가로맞춤 — 폭에 맞춤 (Ctrl+1)"), ("height", "fit_h", "세로맞춤 — 한 쪽 전체 (Ctrl+2)")):
+        for val, ic, tip in (("width", "fit_w", "가로맞춤 — 폭에 맞춤 (Ctrl+1)"), ("height", "fit_h", "세로맞춤 — 한 쪽 전체 (Ctrl+2)"),
+                             ("width_c", "fit_wc", "가로맞춤(여백 제외) — 쪽의 빈 가장자리를 빼고 내용이 폭에 꽉 차게 (Ctrl+3)"),
+                             ("height_c", "fit_hc", "세로맞춤(여백 제외) — 쪽의 빈 가장자리를 빼고 내용이 한 화면에 꽉 차게 (Ctrl+4)")):
             rb = ttk.Radiobutton(nav, value=val, variable=self.fit, style="Toolbutton", command=self.on_fit)
             self.set_icon(rb, ic, "bottom")
             rb.pack(side="left", padx=1)
@@ -6137,6 +6149,8 @@ class App(PageTools):
         r.bind("<End>", nav(lambda: self.goto(len(self.doc) - 1) if self.doc else None))
         r.bind("<Control-Key-1>", lambda e: (self.fit.set("width"), self.on_fit()))
         r.bind("<Control-Key-2>", lambda e: (self.fit.set("height"), self.on_fit()))
+        r.bind("<Control-Key-3>", lambda e: (self.fit.set("width_c"), self.on_fit()))
+        r.bind("<Control-Key-4>", lambda e: (self.fit.set("height_c"), self.on_fit()))
         r.bind("<Control-Key-0>", lambda e: self.set_zoom(1.0))
         r.bind("<Control-plus>", lambda e: self.set_zoom(self.zoom * 1.2))
         r.bind("<Control-equal>", lambda e: self.set_zoom(self.zoom * 1.2))
@@ -7818,6 +7832,15 @@ class App(PageTools):
         pages = self.page_list()
         cols = self.cols()
         memo = MEMO_W if self._memo_pages and cols == 1 else 0   # 오른쪽 메모 칸만큼 빼고 맞춤
+        if fit in ("width_c", "height_c"):
+            cb = self._content_crop(pages) if (cols == 1 and not memo) else None
+            if cb:                                                  # 여백(빈 가장자리)을 뺀 내용 부분이 화면에 꽉 차게
+                l, t_, r, b = cb
+                z = (cw - 1) / (r - l) if fit == "width_c" else (ch - 8) / (b - t_)
+                if fit == "height_c":
+                    z = min(z, 8.0)
+                return max(0.1, min(8.0, z))
+            fit = "width" if fit == "width_c" else "height"
         if fit == "width":
             maxw = max(self.sizes[i][0] for i in pages)
             sb = 0 if self.view == "single" else 1
@@ -7833,6 +7856,59 @@ class App(PageTools):
                 z = min(z, (cw - 2 * MARGIN - (cols - 1) * GAP) / (cols * maxw))
         return max(0.1, min(8.0, z))
 
+    def _content_crop(self, pages=None):
+        """여백을 뺀 '내용' 영역 (보이는 방향 기준 pt): 문서 여러 쪽의 글자·그림·선이 있는 곳을 모두 합친 사각형.
+        내용이 없거나(빈 쪽·스캔본처럼 쪽 전체가 그림) 여백이 거의 없으면 None"""
+        if not self.doc:
+            return None
+        key = id(self.doc)
+        cache = self.__dict__.setdefault("_crop_cache", {})
+        if cache.get("key") != key:
+            cache.clear()
+            cache["key"] = key
+        n = len(self.doc)
+        cand = list(range(n)) if n <= 40 else sorted(set(list(range(0, n, max(1, n // 40))) + [self.page_no]))
+        l = t_ = 1e9
+        r = b = -1e9
+        got = False
+        for i in cand:
+            if i not in cache:
+                try:
+                    cache[i] = self._page_content_box(i)
+                except Exception:
+                    cache[i] = None
+            bx = cache[i]
+            if bx:
+                got = True
+                l, t_, r, b = min(l, bx[0]), min(t_, bx[1]), max(r, bx[2]), max(b, bx[3])
+        if not got or r - l < 20 or b - t_ < 20:
+            return None
+        pad = 3.0
+        W, H = max(self.sizes[i][0] for i in cand), max(self.sizes[i][1] for i in cand)
+        l, t_, r, b = max(0.0, l - pad), max(0.0, t_ - pad), min(W, r + pad), min(H, b + pad)
+        if (r - l) > W * 0.985 and (b - t_) > H * 0.985:
+            return None                                             # 여백이 없으면 보통 맞춤과 같음
+        return (l, t_, r, b)
+
+    def _page_content_box(self, i):
+        """한 쪽에서 내용이 있는 곳의 사각형 (보이는 방향 pt) — 쪽 전체를 덮는 흰 바탕은 무시"""
+        page = self.doc[i]
+        pr = page.rect
+        area = pr.get_area() or 1.0
+        box = None
+        for _kind, bb in page.get_bboxlog():
+            rr = fitz.Rect(bb) & pr
+            if rr.is_empty or rr.get_area() > area * 0.9:
+                continue
+            if rr.width < 0.3 and rr.height < 0.3:
+                continue
+            box = rr if box is None else box | rr
+        if box is None:
+            return None
+        rd = box * page.rotation_matrix
+        rd.normalize()
+        return (rd.x0, rd.y0, rd.x1, rd.y1)
+
     def layout(self):
         """쪽 위치 계산 (줄마다 가운데 정렬)"""
         self.slots = {}
@@ -7843,11 +7919,17 @@ class App(PageTools):
         rows = [pages[i:i + cols] for i in range(0, len(pages), cols)]
         memo = MEMO_W if self._memo_pages and cols == 1 else 0
         widths = [sum(self.sizes[p][0] * z for p in r) + GAP * (len(r) - 1) + memo for r in rows]
-        hm = 0 if self.fit.get() == "width" else MARGIN                    # 가로맞춤이면 좌우 여백 없음
+        hm = 0 if self.fit.get() in ("width", "width_c") else MARGIN       # 가로맞춤이면 좌우 여백 없음
         total_w = max([cw] + [w + 2 * hm for w in widths])
+        crop = self._content_crop(pages) if (self.fit.get() in ("width_c", "height_c") and cols == 1 and not memo) else None
         y = MARGIN
+        if crop:                                   # 여백 제외 맞춤: 쪽의 왼쪽·위쪽 여백은 화면 밖으로 밀어 냄
+            total_w = cw
+            y = (4 if self.fit.get() == "height_c" else MARGIN) - crop[1] * z
         for r, rw in zip(rows, widths):
             x = (total_w - rw) / 2
+            if crop:
+                x = -crop[0] * z
             rh = max(self.sizes[p][1] * z for p in r)
             for p in r:
                 w, h = self.sizes[p][0] * z, self.sizes[p][1] * z
@@ -7855,6 +7937,8 @@ class App(PageTools):
                 x += w + GAP
             y += rh + GAP
         total_h = y - GAP + MARGIN
+        if crop:
+            total_h = y - GAP + (4 if self.fit.get() == "height_c" else MARGIN) - (self.sizes[pages[-1]][1] - crop[3]) * z
         return total_w, total_h
 
     # ---------- 오른쪽 스크롤바: 문서 전체에서의 위치 ----------
