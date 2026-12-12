@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.98"
+APP_VER = "1.0.99"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4554,13 +4554,6 @@ class PageTools:
         self._pt_finish([p], "칸에 넣었습니다. 글자를 다시 클릭하면 내용·정렬을 고칠 수 있습니다. (Ctrl+Z 되돌리기)")
 
     # ───────── 신청서 바로 입력 (팝업 없이 PDF 위에서 직접) ─────────
-    def form_inline_start(self):
-        """✎ 수정 도구 + 신청서 칸 표시를 켬 (수정 도구에서는 입력할 수 있는 칸이 있는 쪽에 자동으로 칸이 보임)"""
-        if not self._pt_need_doc():
-            return
-        self.pick_tool("edit")
-        self.status.set("✎ 수정: 파란 칸 클릭 = 그 자리에 바로 입력(Enter/Tab = 다음 칸) · 주황 칸 클릭 = 체크 · 글자 클릭 = 고치기 · 끌기 = 범위 지정 입력")
-
     def _ffm_state(self):
         st = getattr(self, "_ffm", None)
         if not st:
@@ -4633,8 +4626,10 @@ class PageTools:
             if r.x0 - pad <= pt.x <= r.x1 + pad and r.y0 - pad <= pt.y <= r.y1 + pad:
                 hit = f
                 break
+        m.add_command(label="✍ 여기에 서명하기", command=lambda: self.sign_open(p, self._sign_rect_at(p, pt)))
         if hit is None and not n_over:
-            return False
+            m.add_separator()
+            return True
         if hit is not None:
             if hit.get("kind") == "check":
                 m.add_command(label="이 체크칸 해제 (체크칸이 아님)", command=lambda: self._ffm_set_over(p, hit, "hide"))
@@ -4643,7 +4638,6 @@ class PageTools:
                 m.add_command(label="이 쪽 체크칸 모두 해제",
                               command=lambda: [self._ffm_set_over(p, g, "hide") for g in flds if g.get("kind") == "check"])
             else:
-                m.add_command(label="✍ 이 칸에 서명하기", command=lambda: self.sign_open(p, hit["rect"], hit.get("label", "")))
                 m.add_command(label="이 입력칸 해제 (입력칸이 아님)", command=lambda: self._ffm_set_over(p, hit, "hide"))
                 m.add_command(label="이 칸을 체크칸으로 바꾸기", command=lambda: self._ffm_set_over(p, hit, "check"))
         if n_over:
@@ -5731,9 +5725,7 @@ class App(PageTools):
         pm.add_command(label="쪽 정리 (순서 바꾸기·삭제·복제·끼워 넣기)...", command=self.organize_dialog)
         pm.add_command(label="쪽 번호 · 머리글/바닥글 넣기...", command=self.headfoot_dialog)
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
-        pm.add_command(label="✍ 손글씨 서명하기 (칸 지정)...", command=self.sign_start)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
-        pm.add_command(label="신청서 바로 입력 (PDF에 직접 쓰기)", command=self.form_inline_start)
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
@@ -5872,6 +5864,9 @@ class App(PageTools):
 
         self.swatch = color_opts(self.opt["mark"], self.mark_color, ("#ffe600", "#7cf27c", "#7fd3ff", "#ff9ecb"),
                                  self.set_color, "지금 색칠 색 (누르면 색상표)")
+        sb = ttk.Button(self.opt["edit"], text="✍ 서명", width=7, command=self.sign_start)
+        sb.pack(side="left", padx=(6, 0))
+        Tooltip(sb, "손글씨 서명 — 서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열립니다. (서명 칸은 보라색 ✍ 로 표시되어 바로 눌러도 됩니다)")
         hf = self.opt["hide"]
         ttk.Label(hf, text="덮는 색").pack(side="left", padx=(6, 2))
         hc = ttk.Combobox(hf, textvariable=self.hide_fill, values=list(HIDE_FILLS), width=5, state="readonly")
