@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.87"
+APP_VER = "1.0.88"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4258,7 +4258,7 @@ class PageTools:
         self._pt_finish([p], "칸에 넣었습니다. 글자를 다시 클릭하면 내용·정렬을 고칠 수 있습니다. (Ctrl+Z 되돌리기)")
 
     # ───────── 신청서 칸 자동 찾기 · 한꺼번에 채우기 ─────────
-    def detect_form_fields(self, p, split=True):
+    def detect_form_fields(self, p, split=False):
         """쪽 p 에서 '이름표(글자) 옆의 빈 자리'를 자동으로 찾음 → [{"label","rect","size"}] (회전 0 기준, 위→아래 순)
         ① 글자가 든 칸의 오른쪽 이웃 칸이 비어 있으면 입력칸 (이름표 칸에 줄이 여러 개면 줄마다 나눔)
         ② 이웃 칸이 없으면, 이름표와 같은 칸 안의 오른쪽 빈 자리 ('① 성명 ........' 꼴)
@@ -4375,8 +4375,35 @@ class PageTools:
                 if cell is None:
                     continue
                 groups.setdefault((round(cell.x0), round(cell.y0), round(cell.x1), round(cell.y1)), (cell, []))[1].append(ln)
+        def fold(lns, all_, cw):
+            """같은 칸에서 줄바꿈으로 이어진 글자(여러 줄 · 한 글자씩 세로)는 이름표 하나로 합침.
+            ':' 로 끝나거나 ①·( 로 시작하는 줄은 새 이름표로 시작"""
+            res_ = []
+            for l in lns:
+                txt = l["text"]
+                new_label = bool(re.search(r"[:\uff1a]\s*\)?\s*$", txt)) or txt[:1] in "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮(（"
+                if res_ and not new_label and not re.search(r"[:\uff1a]\s*\)?\s*$", res_[-1]["parts"][-1]):
+                    prev = res_[-1]
+                    gap = l["rect"].y0 - prev["rect"].y1
+                    short = len(re.sub(r"\s+", "", txt)) <= 2 and len(re.sub(r"\s+", "", prev["parts"][-1])) <= 2
+                    ov_x = min(prev["rect"].x1, l["rect"].x1) - max(prev["rect"].x0, l["rect"].x0)
+                    aligned = ov_x >= 0.3 * min(prev["rect"].width, l["rect"].width, 60)      # 위아래로 겹쳐 있는 글만 (먼 글은 따로)
+                    if gap <= 1.2 * max(l["rect"].height, 6) and aligned and ((all_ and cw <= 260) or short):
+                        prev["parts"].append(txt)
+                        prev["ids"].append(id(l))
+                        prev["rect"] = fitz.Rect(prev["rect"] | l["rect"])
+                        continue
+                res_.append({"parts": [txt], "rect": fitz.Rect(l["rect"]), "size": l["size"], "ids": [id(l)]})
+            out_ = []
+            for g in res_:
+                ps = g["parts"]
+                vertical = len(ps) > 1 and all(len(re.sub(r"\s+", "", x)) <= 2 for x in ps)   # 한 글자씩 세로로 쓴 글
+                out_.append({"text": ("" if vertical else " ").join(ps), "rect": g["rect"], "size": g["size"], "ids": g["ids"]})
+            return out_
+
         for _k, (cell, lns) in groups.items():
             lns.sort(key=lambda l: l["rect"].y0)
+            lns = fold(lns, not split, cell.width)
             if all(skip_text(l["text"]) for l in lns):
                 continue
             mid = (cell.y0 + cell.y1) / 2
@@ -4390,7 +4417,7 @@ class PageTools:
                 if kn not in seen_nb:
                     seen_nb.add(kn)
                     for l in lns:
-                        used.add(id(l))
+                        used.update(l["ids"])
                     if split and len(lns) > 1 and nb.height >= 8 * len(lns):
                         cs = [(l["rect"].y0 + l["rect"].y1) / 2 for l in lns]
                         for i, l in enumerate(lns):
@@ -4408,7 +4435,7 @@ class PageTools:
                 x_end = right_limit(r, cell.x1) - 1
                 centered = abs((r.x0 + r.x1) / 2 - (cell.x0 + cell.x1) / 2) < 0.12 * cell.width
                 if x_end - (r.x1 + 3) >= 40 and not (centered and len(lns) <= 2 and len(l["text"]) <= 14 and below_ok(cell, mid)):
-                    used.add(id(l))
+                    used.update(l["ids"])
                     out.append({"label": l["text"], "rect": fitz.Rect(r.x1 + 3, r.y0 - 1.5, x_end, r.y1 + 1.5), "size": l["size"]})
                 elif len(lns) <= 2 and len(l["text"]) <= 14:
                     bl = self.cell_rect_at(page, fitz.Point((cell.x0 + cell.x1) / 2, cell.y1 + 3), segs, lenient=True)
@@ -4420,7 +4447,7 @@ class PageTools:
                         kb = (round(bl.x0), round(bl.y0), round(bl.x1), round(bl.y1))
                         if same and kb not in seen_nb and not shaded(bl):
                             seen_nb.add(kb)
-                            used.add(id(l))
+                            used.update(l["ids"])
                             out.append({"label": l["text"], "rect": fitz.Rect(bl), "size": l["size"]})
         # ③ 칸 선이 없거나 위에서 못 찾은 줄: ':' 로 끝나는 글 · 괄호 안 · ① 번호 글
         for l in lines:
@@ -4546,11 +4573,11 @@ class PageTools:
         top = ttk.Frame(dlg, padding=(10, 10, 10, 0))
         top.pack(fill="x")
         pg_v = tk.IntVar(value=self.page_no + 1)
-        split_v = tk.BooleanVar(value=True)
+        split_v = tk.BooleanVar(value=False)
         ttk.Label(top, text="쪽").pack(side="left")
         pg_sp = ttk.Spinbox(top, from_=1, to=len(self.doc), textvariable=pg_v, width=5)
         pg_sp.pack(side="left", padx=4)
-        ttk.Checkbutton(top, text="칸 안에 이름·주소·연락처처럼 줄이 여러 개면 줄마다 나눔", variable=split_v).pack(side="left", padx=8)
+        ttk.Checkbutton(top, text="한 칸의 여러 줄(이름·주소·연락처)을 줄마다 따로 입력", variable=split_v).pack(side="left", padx=8)
         info = tk.StringVar()
         ttk.Label(dlg, textvariable=info, foreground="#555", padding=(10, 4)).pack(anchor="w")
         box = ttk.Frame(dlg, padding=(10, 0))
