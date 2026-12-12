@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.95"
+APP_VER = "1.0.96"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4278,21 +4278,8 @@ class PageTools:
         """✎ 수정 도구 + 신청서 칸 표시를 켬 (수정 도구에서는 입력할 수 있는 칸이 있는 쪽에 자동으로 칸이 보임)"""
         if not self._pt_need_doc():
             return
-        self.conf["prefs"]["form_boxes"] = True
-        try:
-            self.form_boxes_var.set(True)
-        except Exception:
-            pass
         self.pick_tool("edit")
         self.status.set("✎ 수정: 파란 칸 클릭 = 그 자리에 바로 입력(Enter/Tab = 다음 칸) · 주황 칸 클릭 = 체크 · 글자 클릭 = 고치기 · 끌기 = 범위 지정 입력")
-
-    def toggle_form_boxes(self):
-        on = bool(self.form_boxes_var.get())
-        self.conf["prefs"]["form_boxes"] = on
-        if not on:
-            self._ffm_close_entry(commit=False)
-            self.cv.delete("ffbox")
-        self.status.set("신청서 칸 표시를 " + ("켰습니다. 입력할 칸이 있는 쪽에 파란 칸이 나타납니다." if on else "껐습니다. (글자수정은 그대로 동작)"))
 
     def _ffm_state(self):
         st = getattr(self, "_ffm", None)
@@ -4302,8 +4289,7 @@ class PageTools:
 
     def _ffm_active(self):
         return bool(self.doc and self.app_mode.get() == "edit" and self.mode.get() == "edit"
-                    and not getattr(self, "click_hook", None) and not getattr(self, "rect_hook", None)
-                    and self.conf["prefs"].get("form_boxes", True))
+                    and not getattr(self, "click_hook", None) and not getattr(self, "rect_hook", None))
 
     def _ffm_page_fields(self, p):
         """입력칸이 2개 이상 있는 쪽만 '신청서 쪽'으로 봄 (아니면 빈 목록 → 글자수정만 동작)"""
@@ -4461,10 +4447,29 @@ class PageTools:
             except tk.TclError:
                 pass
 
+    def _ffm_page_is_form(self, p):
+        return self._ffm_active() and bool(self._ffm_page_fields(p))
+
+    def _ffm_free_entry(self, p, rect=None, pt=None):
+        """신청서 쪽에서 감지되지 않은 칸(빈 칸 클릭 · 끌어서 정한 범위)에도 같은 방식으로 바로 입력. 입력할 수 있었으면 True"""
+        page = self.doc[p]
+        if rect is None:
+            cell = self.cell_rect_at(page, pt, lenient=True)
+            if cell is None:
+                return False
+            rect = fitz.Rect(cell.x0 + 1, cell.y0 + 1, cell.x1 - 1, cell.y1 - 1)
+            with unrotated(page):
+                if page.get_text("text", clip=rect).strip():
+                    return False
+        r = fitz.Rect(rect)
+        self._ffm_open_entry(p, {"label": "", "rect": r, "size": max(8.0, min(11.0, r.height * 0.7))})
+        return True
+
     def _ffm_open_entry(self, p, f):
         st = self._ffm_state()
         x0, y0, x1, y1 = self.page_to_canvas_rect(p, f["rect"])
         px = max(9, min(26, int(round(max(8.0, min(14.0, f["size"])) * self.zoom))))
+        px = max(9, min(px, int((y1 - y0) * 0.8)))              # 낮은 칸이면 글자도 작게
         ent = tk.Entry(self.cv, font=("맑은 고딕", -px), relief="solid", bd=1, bg="#fffde7", fg="#000000",
                        highlightthickness=2, highlightbackground="#2b6cb0", insertbackground="#000")
         win = self.cv.create_window(x0, y0, window=ent, anchor="nw", width=max(40, int(x1 - x0)), height=max(int(y1 - y0), px + 8))
@@ -5543,13 +5548,6 @@ class App(PageTools):
             rb.pack(side="left", padx=0)
             Tooltip(rb, tips[k])
             self.tool_rbs[k] = rb
-        self.form_boxes_var = tk.BooleanVar(value=bool(self.conf["prefs"].get("form_boxes", True)))
-        fb = ttk.Checkbutton(self.toolbtns, text="신청서", style="Toolbutton", compound="image",
-                             variable=self.form_boxes_var, command=self.toggle_form_boxes)
-        self.set_icon(fb, "t_form", "top")
-        fb.pack(side="left", padx=(0, 0), after=self.tool_rbs["edit"])         # ✎ 글자수정 바로 옆
-        Tooltip(fb, "신청서 칸 표시 켜기/끄기 — 켜 두면 ✎ 수정 도구에서 입력할 칸이 있는 쪽에 파란 칸이 나타나 "
-                    "클릭하면 그 자리에 바로 입력(Tab = 다음 칸, 주황 칸 = 체크). 칸이 없는 쪽은 기존 글자수정 그대로")
         self.root.after(800, self._ffm_tick)
         # 도구 옵션(펼침메뉴 등)은 이 바로가기 왼쪽에 보임: 병합 · 용량 줄이기 · 문서(워드·엑셀·한글) 변환 · 그림 변환
         self.quick = ttk.Frame(self.toolarea)
@@ -8396,13 +8394,21 @@ class App(PageTools):
                 a, b = self.canvas_to_page(p, x0, y0), self.canvas_to_page(p, *self.clamp_to_page(p, x1, y1))
                 r = fitz.Rect(min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y))
                 if r.width > 4 and r.height > 4:
+                    if self._ffm_page_is_form(p) and self._ffm_free_entry(p, rect=r):
+                        return                                  # 신청서 쪽: 끈 범위에도 바로 입력
                     self.cell_input(p, rect=r)
                 return
             it = self.hit_pt(p, pt)
             ctrl = bool(getattr(e, "state", 0) & 0x4)
             rec = self.cell_record_at(p, pt)
-            if not rec and not ctrl and not (getattr(e, "state", 0) & 0x1) and self._ffm_try(p, pt):
-                return                                                 # 신청서 칸: 그 자리에서 바로 입력/체크
+            plain = not ctrl and not (getattr(e, "state", 0) & 0x1)
+            form_page = plain and self._ffm_page_is_form(p)
+            if form_page:
+                rec = None                                             # 신청서 쪽은 팝업 대신 글자 위에서 바로 고침
+                if self._ffm_try(p, pt):
+                    return                                             # 신청서 칸: 그 자리에서 바로 입력/체크
+                if not it and self._ffm_free_entry(p, pt=pt):
+                    return                                             # 감지 못 한 빈 칸도 같은 방식
             if it and rec and not (getattr(e, "state", 0) & 0x1):      # 칸에 넣었던 글자 → 내용·정렬 고치기 창
                 self.cell_input(p, rect=rec[0], pt=pt, defaults=rec[1])
             elif it and ctrl:                                          # Ctrl+클릭: 칸 안 글자를 정렬까지 고침
