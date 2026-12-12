@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.86"
+APP_VER = "1.0.87"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4278,11 +4278,47 @@ class PageTools:
                 sp = [s for s in ln["spans"] if s["text"].strip()]
                 if not sp:
                     continue
-                txt = "".join(s["text"] for s in sp).strip()
-                lines.append({"text": txt, "rect": fitz.Rect(ln["bbox"]), "size": sp[0]["size"]})
-        if not lines:
-            return []
+                txt = sp[0]["text"]
+                for a_, b_ in zip(sp, sp[1:]):                 # 같은 줄의 글자 덩어리 사이가 벌어져 있으면 띄어 씀
+                    txt += (" " if b_["bbox"][0] - a_["bbox"][2] > 1.5 and not txt.endswith(" ") and not b_["text"].startswith(" ") else "") + b_["text"]
+                lines.append({"text": txt.strip(), "rect": fitz.Rect(ln["bbox"]), "size": sp[0]["size"]})
         W = page.rect.width
+        checks = self.detect_checkboxes(page, segs)
+        if checks:                                      # 체크칸이 든 줄은 글자 입력 이름표가 아님
+            lines = [l for l in lines if not re.search(r"\[\s*\]|[□☐❏❑▢]", l["text"])
+                     and not any(abs((c_["rect"].y0 + c_["rect"].y1) / 2 - (l["rect"].y0 + l["rect"].y1) / 2) < 6
+                                 and -2 <= l["rect"].x0 - c_["rect"].x1 < 14 for c_ in checks)]   # 체크칸 이름 글자도 제외
+        # 같은 칸 안의 같은 줄에 떨어져 있는 글자('성    명')는 하나로 합침 (칸 선이 없으면 간격이 좁을 때만)
+        if lines:
+            tagged = []
+            for ln in lines:
+                c = fitz.Point((ln["rect"].x0 + ln["rect"].x1) / 2, (ln["rect"].y0 + ln["rect"].y1) / 2)
+                cell = self.cell_rect_at(page, c, segs, lenient=True) if segs is not None else None
+                key = None if cell is None else (round(cell.x0), round(cell.y0), round(cell.x1), round(cell.y1))
+                tagged.append((key, ln))
+            tagged.sort(key=lambda x: (str(x[0]), round((x[1]["rect"].y0 + x[1]["rect"].y1) / 2 / 3), x[1]["rect"].x0))
+            merged = []
+            for key, ln in tagged:
+                if merged:
+                    pk, pl = merged[-1]
+                    r1, r2 = pl["rect"], ln["rect"]
+                    ov = min(r1.y1, r2.y1) - max(r1.y0, r2.y0)
+                    same_row = ov >= 0.5 * min(r1.height, r2.height)
+                    gap = r2.x0 - r1.x1
+                    sz_ = max(pl["size"], 8)
+                    if key is None:
+                        lim = 2.5 * sz_
+                    else:                                  # 좁은 칸이면 칸 폭의 절반까지, 넓은 칸(빈 자리가 있는 줄)이면 글자 6개 정도까지
+                        cw = key[2] - key[0]
+                        lim = max(6 * sz_, 0.55 * cw) if cw <= 200 else 6 * sz_
+                    if key == pk and same_row and gap >= -1 and gap <= lim:
+                        pl["text"] = pl["text"] + (" " if gap > 1.2 else "") + ln["text"]
+                        pl["rect"] = fitz.Rect(r1 | r2)
+                        continue
+                merged.append((key, dict(ln)))
+            lines = [m[1] for m in merged]
+        if not lines and not checks:
+            return []
 
         def empty(r):
             inner = fitz.Rect(r.x0 + 1, r.y0 + 1, r.x1 - 1, r.y1 - 1)
@@ -4345,6 +4381,9 @@ class PageTools:
                 continue
             mid = (cell.y0 + cell.y1) / 2
             nb = self.cell_rect_at(page, fitz.Point(cell.x1 + 3, mid), segs, lenient=True)
+            if nb is not None and any(nb.contains(fitz.Point((c_["rect"].x0 + c_["rect"].x1) / 2, (c_["rect"].y0 + c_["rect"].y1) / 2))
+                                      for c_ in checks):
+                continue                                 # 이름표 오른쪽이 체크칸 모음이면 글자를 쓰는 칸이 아님
             if (nb is not None and cell.x1 - 3 <= nb.x0 <= cell.x1 + 12 and nb.width >= 20 and nb.height >= 8
                     and empty(nb) and not shaded(nb) and not any(skip_text(l["text"]) for l in lns)):
                 kn = (round(nb.x0), round(nb.y0), round(nb.x1), round(nb.y1))
@@ -4406,11 +4445,95 @@ class PageTools:
         res = []
         for f in out:                                   # 너무 작거나 거꾸로 된 칸 · 겹치는 칸은 버림
             r = f["rect"]
-            if r.height < 6 or r.width < 20 or any(fitz.Rect(r) & g["rect"] and (fitz.Rect(r) & g["rect"]).get_area() > 0.6 * r.get_area() for g in res):
+            if r.height < 6 or r.width < 20 or any(fitz.Rect(r.x0, r.y0 - 8, r.x1, r.y1 + 8).contains(fitz.Point((c_["rect"].x0 + c_["rect"].x1) / 2, (c_["rect"].y0 + c_["rect"].y1) / 2)) for c_ in checks) or any(fitz.Rect(r) & g["rect"] and (fitz.Rect(r) & g["rect"]).get_area() > 0.6 * r.get_area() for g in res):
                 continue
             res.append(f)
+        res.extend(checks)
         res.sort(key=lambda f: (round(f["rect"].y0 / 4), f["rect"].x0))
         return res
+
+    def detect_checkboxes(self, page, segs=None):
+        """쪽의 체크칸 → [{"kind":"check","label","rect","size"}]  ('[  ]시설현황', □ ☐, 작은 정사각형 도형)"""
+        out = []
+        with unrotated(page):
+            try:
+                raw = page.get_text("rawdict")
+            except Exception:
+                raw = {"blocks": []}
+            try:
+                drawings = page.get_drawings()
+            except Exception:
+                drawings = []
+            words = page.get_text("words")
+        for b in raw.get("blocks", []):
+            if b.get("type") != 0:
+                continue
+            for ln in b["lines"]:
+                chars = [c for s in ln["spans"] for c in s["chars"]]
+                size = max([s["size"] for s in ln["spans"]] or [10])
+                i = 0
+                while i < len(chars):
+                    ch = chars[i]["c"]
+                    box = None
+                    if ch == "[":
+                        j = i + 1
+                        while j < len(chars) and chars[j]["c"] == " " and j - i <= 6:
+                            j += 1
+                        if j < len(chars) and chars[j]["c"] == "]":
+                            box = fitz.Rect(chars[i]["bbox"]) | fitz.Rect(chars[j]["bbox"])
+                            end = j + 1
+                    elif ch in "□☐❏❑▢":
+                        box = fitz.Rect(chars[i]["bbox"])
+                        end = i + 1
+                    if box is None:
+                        i += 1
+                        continue
+                    lab, k, sp = "", end, 0                     # 오른쪽 글자를 이름으로 (공백 3칸 이상이면 거기서 끝)
+                    while k < len(chars) and chars[k]["c"] not in "[□☐❏❑▢":
+                        sp = sp + 1 if chars[k]["c"] == " " else 0
+                        if sp >= 3:
+                            break
+                        lab += chars[k]["c"]
+                        k += 1
+                    lab_s = lab.strip()
+                    first = "".join(c["c"] for c in chars[:3]).strip()[:1]
+                    if first in "※*■" or re.match(r"(에는|에|을|를|은|는|이|가)(\s|$)", lab_s) or lab_s.startswith(("에는", "에서")):
+                        i = max(end, k)
+                        continue                           # '[ ]에는 해당되는 곳에…' 같은 안내문 속 괄호
+                    out.append({"kind": "check", "label": lab_s or "체크", "rect": self._square(box), "size": size})
+                    i = max(end, k)
+        for d in drawings:                                       # 작은 정사각형 도형 (선만 있거나 흰 바탕)
+            for it in d.get("items", []):
+                if it[0] != "re":
+                    continue
+                r = fitz.Rect(it[1])
+                if 5 <= r.width <= 16 and 5 <= r.height <= 16 and abs(r.width - r.height) <= 2.5:
+                    f = d.get("fill")
+                    if f and sum(f[:3]) / 3 < 0.9:
+                        continue
+                    near = [w for w in words if w[0] >= r.x1 and w[0] - r.x1 < 14 and w[1] < r.y1 and w[3] > r.y0]
+                    near.sort(key=lambda w: w[0])
+                    lab = near[0][4] if near else "체크"
+                    if not any(abs(o["rect"].x0 - r.x0) < 3 and abs(o["rect"].y0 - r.y0) < 3 for o in out):
+                        out.append({"kind": "check", "label": lab, "rect": r, "size": 10})
+        return out
+
+    @staticmethod
+    def _square(r):
+        """체크칸 글자 영역을 정사각형에 가깝게 (괄호 사이 폭, 글자 높이 중 작은 쪽 기준)"""
+        s = min(r.width, r.height) if r.width > 4 else r.height
+        s = max(6.0, min(14.0, s))
+        cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+        return fitz.Rect(cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2)
+
+    def draw_check_mark(self, page, rect):
+        """체크칸 안에 √ 표시 (벡터 선)"""
+        r = fitz.Rect(rect)
+        w, h = r.width, r.height
+        pts = [fitz.Point(r.x0 + w * 0.15, r.y0 + h * 0.55), fitz.Point(r.x0 + w * 0.40, r.y0 + h * 0.85),
+               fitz.Point(r.x0 + w * 1.05, r.y0 - h * 0.15)]
+        with unrotated(page):
+            page.draw_polyline(pts, color=(0, 0, 0), width=max(1.0, min(2.0, w * 0.13)), overlay=True)
 
     def form_fill_dialog(self):
         """신청서 칸 자동 찾기: 이름표 옆 빈 칸을 찾아 '이름표 [입력]' 목록으로 보여 주고, 적은 것만 한꺼번에 채움"""
@@ -4497,9 +4620,20 @@ class PageTools:
                 info.set("이름표 옆의 빈 칸을 찾지 못했습니다. (표 선이 없거나 이미 채워진 쪽일 수 있습니다) "
                          "이럴 땐 ✎ 수정 도구로 칸을 클릭하거나 범위를 끌어서 입력하세요.")
                 return
-            info.set(f"{p + 1}쪽에서 {len(fields)}칸을 찾았습니다. 쓸 칸만 적고 [채우기]를 누르세요. (Enter = 다음 칸, 비운 칸은 건너뜀)")
+            nchk = sum(1 for f in fields if f.get("kind") == "check")
+            info.set(f"{p + 1}쪽에서 글자 칸 {len(fields) - nchk}개" + (f" · 체크 칸 {nchk}개" if nchk else "") +
+                     "를 찾았습니다. 쓸 칸만 적고 체크할 칸은 표시한 뒤 [채우기]를 누르세요. (Enter = 다음 칸)")
             ents = []
             for i, f in enumerate(fields):
+                if f.get("kind") == "check":
+                    v = tk.BooleanVar(value=False)
+                    st["vars"].append(v)
+                    ttk.Label(inner, text="체크", width=24, anchor="e", foreground="#2b6cb0").grid(row=i, column=0, padx=(0, 6), pady=2)
+                    e = ttk.Checkbutton(inner, text=f["label"][:30], variable=v, command=lambda i=i: show(i))
+                    e.grid(row=i, column=1, sticky="w", pady=2)
+                    e.bind("<FocusIn>", lambda ev, i=i: show(i))
+                    ents.append(e)
+                    continue
                 v = tk.StringVar()
                 st["vars"].append(v)
                 ttk.Label(inner, text=f["label"][:22], width=24, anchor="e").grid(row=i, column=0, padx=(0, 6), pady=2)
@@ -4519,9 +4653,10 @@ class PageTools:
         def fill():
             if not alive():
                 return
-            todo = [(f, v.get()) for f, v in zip(st["fields"], st["vars"]) if v.get().strip()]
-            if not todo:
-                info.set("적은 칸이 없습니다.")
+            todo = [(f, v.get()) for f, v in zip(st["fields"], st["vars"]) if f.get("kind") != "check" and v.get().strip()]
+            ticks = [f for f, v in zip(st["fields"], st["vars"]) if f.get("kind") == "check" and v.get()]
+            if not todo and not ticks:
+                info.set("적거나 체크한 칸이 없습니다.")
                 return
             try:
                 sz = float(sz_v.get()) if sz_v.get().strip() else None
@@ -4535,9 +4670,11 @@ class PageTools:
                     opt = dict(text=text, size=sz or max(8.0, min(14.0, f["size"])), color=col, color_name=col_v.get(),
                                align=0, align_name="왼쪽", valign="가운데", fit=True, erase=False)
                     self.put_text_in_cell(p, f["rect"], opt)
+                for f in ticks:
+                    self.draw_check_mark(self.doc[p], f["rect"])
                 self.cv.delete("sel")
                 dlg.destroy()
-                self._pt_finish([p], f"{len(todo)}칸을 채웠습니다. (Ctrl+Z 되돌리기) 글자를 고치려면 ✎ 수정 도구로 다시 클릭하세요.")
+                self._pt_finish([p], f"{len(todo)}칸을 채우고 {len(ticks)}곳에 체크했습니다. (Ctrl+Z 되돌리기) 글자를 고치려면 ✎ 수정 도구로 다시 클릭하세요.")
             except Exception as ex:
                 messagebox.showerror(APP, f"채우기 실패:\n{ex}", parent=dlg)
 
