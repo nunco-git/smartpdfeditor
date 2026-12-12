@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.11"
+APP_VER = "1.1.12"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3755,9 +3755,6 @@ class PageTools:
         ttk.Label(frm, text="휴대폰 화면에 서명 칸이 나옵니다. 손가락·펜으로 쓰고 [PC로 보내기]를 누르면 여기로 들어옵니다.\n"
                             "서명은 전송이 끝나면 서버에서 바로 지워지며, 이 QR 은 이번 한 번만 씁니다.",
                   foreground="#666", wraplength=side + 40, justify="center").pack(pady=(6, 0))
-        frm.update_idletasks()                                    # 세로 크기를 120% 로 (QR 위아래 여백으로 늘림)
-        extra = int(frm.winfo_reqheight() * 0.2)
-        qc.pack_configure(pady=(8 + extra // 2, 8 + extra - extra // 2))
         st = {"stop": False, "got": None, "msg": None}
         base = f"{SIGN_DB_URL}/sign/{sid}.json"
         hdr = {"Content-Type": "application/json", "User-Agent": f"smartpdfeditor/{APP_VER}"}
