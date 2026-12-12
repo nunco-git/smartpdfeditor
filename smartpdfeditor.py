@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.89"
+APP_VER = "1.0.90"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4131,20 +4131,26 @@ class PageTools:
         if opt["erase"] and not inner.is_empty:
             with unrotated(page):
                 had_text = bool(page.get_text("text", clip=inner).strip())
+                visible_text = had_text
+                if had_text:
+                    try:                                             # 글자 인식(OCR) 층처럼 눈에 안 보이는 글자뿐인지
+                        tr = [x for x in page.get_texttrace() if fitz.Rect(x["bbox"]).intersects(inner)]
+                        visible_text = any(x.get("type") != 3 for x in tr) if tr else True
+                    except Exception:
+                        visible_text = True
                 if had_text:
                     page.add_redact_annot(inner, fill=False)
                     try:
                         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
                     except (TypeError, AttributeError):
                         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
-                else:                                                # 글자가 아니라 그림(스캔)이면 흰색으로 덮음
-                    try:
-                        imgs = [fitz.Rect(i["bbox"]) for i in page.get_image_info()]
-                    except Exception:
-                        imgs = []
-                    if any(r.intersects(inner) for r in imgs):
-                        page.draw_rect(fitz.Rect(inner.x0 + 0.5, inner.y0 + 0.5, inner.x1 - 0.5, inner.y1 - 0.5),
-                                       color=None, fill=(1, 1, 1), overlay=True)
+                try:                                                 # 스캔(그림)이면 그 자리를 흰색으로 덮음 (글자 인식 층이 있어도 그림은 남으므로)
+                    imgs = [fitz.Rect(i["bbox"]) for i in page.get_image_info()]
+                except Exception:
+                    imgs = []
+                if not visible_text and any(r.intersects(inner) for r in imgs):
+                    page.draw_rect(fitz.Rect(inner.x0 + 0.5, inner.y0 + 0.5, inner.x1 - 0.5, inner.y1 - 0.5),
+                                   color=None, fill=(1, 1, 1), overlay=True)
         text = opt["text"].strip("\n")
         if not text.strip():
             return
@@ -4713,181 +4719,6 @@ class PageTools:
         with unrotated(page):
             page.draw_polyline(pts, color=(0, 0, 0), width=max(1.0, min(2.0, w * 0.13)), overlay=True)
 
-    def form_fill_dialog(self):
-        """신청서 칸 자동 찾기: 이름표 옆 빈 칸을 찾아 '이름표 [입력]' 목록으로 보여 주고, 적은 것만 한꺼번에 채움"""
-        if not self._pt_need_doc():
-            return
-        tab0 = self.tab
-        dlg = Popup(self.root)
-        dlg.title("신청서 칸 자동 찾기 · 채우기")
-        dlg.transient(self.root)
-        top = ttk.Frame(dlg, padding=(10, 10, 10, 0))
-        top.pack(fill="x")
-        pg_v = tk.IntVar(value=self.page_no + 1)
-        split_v = tk.BooleanVar(value=False)
-        ttk.Label(top, text="쪽").pack(side="left")
-        pg_sp = ttk.Spinbox(top, from_=1, to=len(self.doc), textvariable=pg_v, width=5)
-        pg_sp.pack(side="left", padx=4)
-        ttk.Checkbutton(top, text="한 칸의 여러 줄(이름·주소·연락처)을 줄마다 따로 입력", variable=split_v).pack(side="left", padx=8)
-        info = tk.StringVar()
-        ttk.Label(dlg, textvariable=info, foreground="#555", padding=(10, 4)).pack(anchor="w")
-        box = ttk.Frame(dlg, padding=(10, 0))
-        box.pack(fill="both", expand=True)
-        cv = tk.Canvas(box, width=470, height=300, highlightthickness=0)
-        sb = ttk.Scrollbar(box, orient="vertical", command=cv.yview)
-        inner = ttk.Frame(cv)
-        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
-        cv.create_window((0, 0), window=inner, anchor="nw")
-        cv.configure(yscrollcommand=sb.set)
-        cv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="left", fill="y")
-        opt_f = ttk.Frame(dlg, padding=(10, 6, 10, 0))
-        opt_f.pack(fill="x")
-        sz_v = tk.StringVar(value="")
-        col_v = tk.StringVar(value="검정")
-        ttk.Label(opt_f, text="글자 크기").pack(side="left")
-        ttk.Spinbox(opt_f, textvariable=sz_v, from_=5, to=40, width=5).pack(side="left", padx=(4, 2))
-        ttk.Label(opt_f, text="(비우면 이름표와 같은 크기)", foreground="#777").pack(side="left", padx=(0, 10))
-        ttk.Label(opt_f, text="색").pack(side="left")
-        ttk.Combobox(opt_f, textvariable=col_v, values=list(PageTools.HF_COLORS), width=7, state="readonly").pack(side="left", padx=4)
-        st = {"fields": [], "vars": [], "p": 0, "mem": {}, "seen": -1, "job": None}
-
-        def alive():
-            if self.tab is not tab0 or not dlg.winfo_exists():
-                try:
-                    dlg.destroy()
-                except tk.TclError:
-                    pass
-                return False
-            return True
-
-        def show(i):
-            try:
-                self.cv.delete("sel")
-                x0, y0, x1, y1 = self.page_to_canvas_rect(st["p"], st["fields"][i]["rect"])
-                self.cv.create_rectangle(x0, y0, x1, y1, outline="#e8001a", width=2, tags="sel")
-            except Exception:
-                pass
-
-        def scan(_=None, follow=False):
-            """follow=True: 화면의 PDF 쪽이 바뀐 것을 따라가는 경우 (화면을 다시 움직이지 않음)"""
-            if not alive():
-                return
-            if st["fields"]:                              # 쪽을 떠나기 전에 적은 내용 기억 (돌아오면 다시 채워 줌)
-                st["mem"][st["p"]] = [v.get() for v in st["vars"]]
-            for w in inner.winfo_children():
-                w.destroy()
-            if follow:
-                p = self.page_no
-                pg_v.set(p + 1)
-            else:
-                try:
-                    p = max(0, min(len(self.doc) - 1, int(pg_v.get()) - 1))
-                except (tk.TclError, ValueError):
-                    p = self.page_no
-                self.goto(p)
-            st["p"] = p
-            st["seen"] = self.page_no
-            try:
-                fields = self.detect_form_fields(p, split_v.get())
-            except Exception as ex:
-                fields = []
-                info.set(f"칸을 찾는 중 문제가 생겼습니다: {ex}")
-            st["fields"], st["vars"] = fields, []
-            if not fields:
-                info.set("이름표 옆의 빈 칸을 찾지 못했습니다. (표 선이 없거나 이미 채워진 쪽일 수 있습니다) "
-                         "이럴 땐 ✎ 수정 도구로 칸을 클릭하거나 범위를 끌어서 입력하세요.")
-                return
-            nchk = sum(1 for f in fields if f.get("kind") == "check")
-            info.set(f"{p + 1}쪽에서 글자 칸 {len(fields) - nchk}개" + (f" · 체크 칸 {nchk}개" if nchk else "") +
-                     "를 찾았습니다. 쓸 칸만 적고 체크할 칸은 표시한 뒤 [채우기]를 누르세요. (Enter = 다음 칸)")
-            ents = []
-            for i, f in enumerate(fields):
-                if f.get("kind") == "check":
-                    v = tk.BooleanVar(value=False)
-                    st["vars"].append(v)
-                    ttk.Label(inner, text="체크", width=24, anchor="e", foreground="#2b6cb0").grid(row=i, column=0, padx=(0, 6), pady=2)
-                    e = ttk.Checkbutton(inner, text=f["label"][:30], variable=v, command=lambda i=i: show(i))
-                    e.grid(row=i, column=1, sticky="w", pady=2)
-                    e.bind("<FocusIn>", lambda ev, i=i: show(i))
-                    ents.append(e)
-                    continue
-                v = tk.StringVar()
-                st["vars"].append(v)
-                ttk.Label(inner, text=f["label"][:22], width=24, anchor="e").grid(row=i, column=0, padx=(0, 6), pady=2)
-                e = ttk.Entry(inner, textvariable=v, width=40)
-                e.grid(row=i, column=1, pady=2)
-                e.bind("<FocusIn>", lambda ev, i=i: show(i))
-                ents.append(e)
-            for i, e in enumerate(ents):
-                e.bind("<Return>", lambda ev, i=i: ents[(i + 1) % len(ents)].focus_set())
-            old_vals = st["mem"].get(p)
-            if old_vals and len(old_vals) == len(st["vars"]):
-                for v, s in zip(st["vars"], old_vals):
-                    v.set(s)
-            if not follow:
-                ents[0].focus_set()
-
-        def fill():
-            if not alive():
-                return
-            todo = [(f, v.get()) for f, v in zip(st["fields"], st["vars"]) if f.get("kind") != "check" and v.get().strip()]
-            ticks = [f for f, v in zip(st["fields"], st["vars"]) if f.get("kind") == "check" and v.get()]
-            if not todo and not ticks:
-                info.set("적거나 체크한 칸이 없습니다.")
-                return
-            try:
-                sz = float(sz_v.get()) if sz_v.get().strip() else None
-            except ValueError:
-                sz = None
-            col = PageTools.HF_COLORS.get(col_v.get(), (0, 0, 0))
-            p = st["p"]
-            try:
-                self.push_undo()
-                for f, text in todo:
-                    opt = dict(text=text, size=sz or max(8.0, min(14.0, f["size"])), color=col, color_name=col_v.get(),
-                               align=0, align_name="왼쪽", valign="가운데", fit=True, erase=False)
-                    self.put_text_in_cell(p, f["rect"], opt)
-                for f in ticks:
-                    self.draw_check_mark(self.doc[p], f["rect"])
-                self.cv.delete("sel")
-                dlg.destroy()
-                self._pt_finish([p], f"{len(todo)}칸을 채우고 {len(ticks)}곳에 체크했습니다. (Ctrl+Z 되돌리기) 글자를 고치려면 ✎ 수정 도구로 다시 클릭하세요.")
-            except Exception as ex:
-                messagebox.showerror(APP, f"채우기 실패:\n{ex}", parent=dlg)
-
-        b = ttk.Frame(dlg, padding=10)
-        b.pack(fill="x")
-        ttk.Button(b, text="닫기", command=lambda: (self.cv.delete("sel"), dlg.destroy())).pack(side="right")
-        ttk.Button(b, text="채우기", command=fill).pack(side="right", padx=4)
-        ttk.Button(b, text="다시 찾기", command=scan).pack(side="left")
-        dlg.bind("<Escape>", lambda e: (self.cv.delete("sel"), dlg.destroy()))
-        def later(*_):                                    # 쪽 번호를 바꾸면 잠시 뒤 바로 다시 찾음
-            try:
-                if int(pg_v.get()) - 1 == st["p"]:
-                    return
-            except (tk.TclError, ValueError):
-                return
-            if st["job"]:
-                dlg.after_cancel(st["job"])
-            st["job"] = dlg.after(350, scan)
-
-        def watch():                                      # PDF 화면의 쪽이 바뀌면 이 창도 그 쪽으로
-            if not alive():
-                return
-            if self.page_no != st["seen"] and self.page_no != st["p"] and dlg.focus_get() is not None:
-                scan(follow=True)
-            st["seen"] = self.page_no
-            dlg.after(400, watch)
-        pg_sp.configure(command=later)
-        pg_v.trace_add("write", later)
-        dlg.after(50, scan)
-        dlg.after(600, watch)
-        self._ff_dlg = dlg
-        self._ff_scan = scan
-        self._ff_st = st
-
-
 
 class App(PageTools):
     def __init__(self, root, files=(), listen=True):
@@ -5421,7 +5252,6 @@ class App(PageTools):
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
         pm.add_command(label="신청서 바로 입력 (PDF에 직접 쓰기)", command=self.form_inline_start)
-        pm.add_command(label="신청서 칸 자동 찾기 · 목록으로 채우기...", command=self.form_fill_dialog)
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
@@ -8192,10 +8022,7 @@ class App(PageTools):
         self.dragging = False
         self.press_blank = False                 # 글자수정 도구: 글자 없는 곳에서 눌렀으면 칸/범위 입력용
         if p is not None and self.mode.get() == "edit" and self.app_mode.get() == "edit":
-            try:
-                self.press_blank = self.hit_pt(p, self.canvas_to_page(p, cx, cy)) is None
-            except Exception:
-                self.press_blank = False
+            self.press_blank = True              # 글자 위에서 눌러도, 끌면 범위 입력 (스캔 파일은 글자 인식 층이 깔려 있어도 됨)
 
     def constrain(self, x0, y0, x1, y1, e):
         """Shift: 정사각형·정삼각형 꼴 / 선은 45° 단위.  '원'은 항상 정원"""
