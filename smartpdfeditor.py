@@ -121,6 +121,8 @@ AD_URL = "https://smartgong.kr/ads/smartpdfeditor.json"   # 인터넷 광고 설
 # 환경설정 → 일반 → 「사용 통계 보내지 않기」로 끌 수 있습니다.
 FIREBASE_DB_URL = "https://smartexplorer-d569e-default-rtdb.asia-southeast1.firebasedatabase.app"
 STATS_APP = "smartpdfeditor"
+SIGN_DB_URL = FIREBASE_DB_URL                               # 휴대폰 서명 중계 (Realtime Database 의 sign/ 경로)
+SIGN_PAGE_URL = "https://smartgong.kr/sign/"                # 휴대폰에서 열리는 서명 쪽
 
 
 # ───────────── 인터넷 연결 (파이썬 방식 → 안 되면 윈도우 방식) ─────────────
@@ -253,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.05"
+APP_VER = "1.1.07"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -378,6 +380,8 @@ HELP_SECTIONS = [
         "한 쪽씩 · 연속 스크롤 · 2쪽 · 3쪽 · 4쪽 나란히",
         ("소", "맞춤 · 확대"),
         ("키", "Ctrl+1  /  Ctrl+2", "가로맞춤(폭에 맞춤)  /  세로맞춤(한 쪽 전체)"),
+        ("소", "하단 보기 아이콘"),
+        "가로맞춤 · 세로맞춤 · 가로맞춤(여백 제외) · 세로맞춤(여백 제외) · 한 쪽씩 · 연속 스크롤 · 2/3/4쪽씩 나란히 — 아이콘을 누르면 이름과 설명이 말풍선으로 나옵니다.",
         ("키", "Ctrl+3  /  Ctrl+4", "가로맞춤·세로맞춤 (여백 제외) — 쪽의 빈 가장자리를 빼고 내용만 꽉 차게. 한 쪽씩 보기·1열 보기에서 동작 (여러 쪽 나란히·메모 펼침에서는 보통 맞춤)"),
         ("키", "Ctrl+휠  ·  Ctrl + / -", "확대 · 축소"),
         ("키", "Ctrl+0", "실제 크기 100%"),
@@ -412,6 +416,7 @@ HELP_SECTIONS = [
         ("소", "수정 — 손글씨 서명"),
         "'서명·(인)·날인'이 적힌 칸은 보라색 ✍ 로 표시되고, 누르면 서명판이 열립니다. 다른 곳은 [✍ 서명] 단추(수정 도구 옆) 후 칸을 클릭·끌기, 또는 오른쪽 클릭 → [여기에 서명하기].",
         "마우스·펜·터치로 쓰고 [✔ 서명 넣기]를 누르면 칸에 꼭 맞게 들어갑니다. 펜(붓펜·볼펜·만년필·무작위) · 굵기 · 🎲 다른 느낌 · 쓴 그대로 · ↶ 한 획 지우기 · 미리보기.",
+        "📱 휴대폰으로 서명: 서명판의 [📱 휴대폰으로 서명]을 누르면 QR 이 뜹니다. 폰 카메라로 찍어 나온 화면에 손가락·펜으로 쓰고 [PC로 보내기]를 누르면 PC 서명판에 들어오고, 펜·굵기를 다시 골라 [서명 넣기]를 누르면 됩니다. (PC와 폰이 같은 네트워크일 필요는 없고 인터넷만 되면 됩니다. 서명은 전달 후 서버에서 바로 지워집니다)",
         "🔴 도장 이미지: 저장된 도장·서명이나 사진 파일을 같은 판에서 쓸 수 있고, [이 서명을 저장해 두기]를 켜면 목록에 보관됩니다. 서명은 PDF에 그림으로 들어가며 Ctrl+Z 로 되돌립니다.",
         ("소", "색칠 — 형광펜"),
         "글자를 클릭하거나 영역을 끌어서 칠합니다.",
@@ -2521,6 +2526,55 @@ class Tooltip:
             self.tip = None
 
 
+def click_tip(widget, title, desc, ms=5000):
+    """아이콘을 눌렀을 때 이름과 설명을 말풍선으로 잠깐 보여 줌 (다른 곳을 누르거나 5초 뒤 사라짐)"""
+    old = getattr(click_tip, "cur", None)
+    if old is not None:
+        try:
+            old.destroy()
+        except tk.TclError:
+            pass
+    try:
+        tip = tk.Toplevel(widget)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        fr = tk.Frame(tip, bg="#fffbe6", highlightbackground="#e0a800", highlightthickness=1)
+        fr.pack()
+        tk.Label(fr, text=title, bg="#fffbe6", fg="#7a5200", font=("맑은 고딕", 10, "bold"), anchor="w", padx=8, pady=4).pack(fill="x")
+        tk.Label(fr, text=desc, bg="#fffbe6", fg="#222", font=("맑은 고딕", 9), justify="left", anchor="w", padx=8, pady=3,
+                 wraplength=300).pack(fill="x", pady=(0, 4))
+        tip.update_idletasks()
+        w, h = tip.winfo_reqwidth(), tip.winfo_reqheight()
+        x = min(max(0, widget.winfo_rootx() - w // 2 + widget.winfo_width() // 2), max(0, widget.winfo_screenwidth() - w - 4))
+        y = widget.winfo_rooty() - h - 6                       # 하단 도구줄이므로 위쪽에 띄움
+        if y < 0:
+            y = widget.winfo_rooty() + widget.winfo_height() + 6
+        tip.wm_geometry(f"+{x}+{y}")
+        click_tip.cur = tip
+        tip.after(ms, lambda: tip.destroy() if tip.winfo_exists() else None)
+        tip.bind("<Button-1>", lambda e: tip.destroy())
+    except tk.TclError:
+        pass
+
+
+FIT_HELP = {
+    "width": ("가로맞춤", "쪽의 가로 폭이 화면 폭에 꽉 차게 맞춥니다. (Ctrl+1)"),
+    "height": ("세로맞춤", "한 쪽 전체가 한 화면에 들어오게 맞춥니다. (Ctrl+2)"),
+    "width_c": ("가로맞춤 (여백 제외)", "쪽의 빈 가장자리(여백)를 빼고, 글자·그림이 있는 부분이 화면 폭에 꽉 차게 맞춥니다. (Ctrl+3)"),
+    "height_c": ("세로맞춤 (여백 제외)", "쪽의 빈 가장자리(여백)를 빼고, 글자·그림이 있는 부분이 한 화면에 꽉 차게 맞춥니다. (Ctrl+4)"),
+}
+VIEW_HELP = {
+    "single": "한 번에 한 쪽만 보여 줍니다. PgUp·PgDn 이나 아래 ◀ ▶ 로 쪽을 넘깁니다.",
+    "cont": "모든 쪽을 위아래로 이어 붙여 보여 줍니다. 마우스 휠로 계속 스크롤합니다.",
+    "cont2": "두 쪽을 나란히 놓고 이어서 봅니다. (펼친 책처럼)",
+    "cont3": "세 쪽을 나란히 놓고 이어서 봅니다.",
+    "cont4": "네 쪽을 나란히 놓고 이어서 봅니다. (작은 쪽 훑어보기에 좋음)",
+}
+
+
 # ───────────────────────── 탭 하나 = 문서 하나 ─────────────────────────
 class DocTab:
     def __init__(self):
@@ -3650,6 +3704,108 @@ class PageTools:
         d.close()
         return out
 
+    def phone_sign_dialog(self, parent, aspect, on_strokes):
+        """휴대폰으로 서명: QR 을 보여 주고, 휴대폰에서 쓴 획이 도착하면 on_strokes(획 목록)을 부름
+        획: [[(x, y, ms), ...]] — x·y 는 서명 칸 안 위치를 0~1000 으로 나타낸 값"""
+        try:
+            import segno
+        except ImportError:
+            messagebox.showinfo(APP, "QR 코드 기능(segno)이 이 프로그램에 들어 있지 않습니다.", parent=parent)
+            return None
+        sid = uuid.uuid4().hex
+        aspect = max(0.5, min(float(aspect), 12.0))
+        url = f"{SIGN_PAGE_URL}#{sid}~{aspect:.3f}"
+        qr = segno.make(url, error="m")
+        mat = [list(r) for r in qr.matrix]
+        dlg = Popup(self.root)
+        dlg.title("휴대폰으로 서명")
+        dlg.transient(parent)
+        dlg.resizable(False, False)
+        frm = ttk.Frame(dlg, padding=12)
+        frm.pack()
+        ttk.Label(frm, text="휴대폰 카메라로 QR 코드를 찍으세요", font=("맑은 고딕", 11, "bold")).pack()
+        n, px, q = len(mat), 6, 4
+        side = (n + 2 * q) * px
+        qc = tk.Canvas(frm, width=side, height=side, bg="#ffffff", highlightthickness=1, highlightbackground="#bbb")
+        qc.pack(pady=8)
+        for y, row in enumerate(mat):
+            for x, v in enumerate(row):
+                if v:
+                    qc.create_rectangle((x + q) * px, (y + q) * px, (x + q + 1) * px, (y + q + 1) * px, fill="#000", outline="#000")
+        stv = tk.StringVar(value="서버에 연결하는 중…")
+        ttk.Label(frm, textvariable=stv, foreground="#1a5fb4", wraplength=side + 40, justify="center").pack()
+        ttk.Label(frm, text="휴대폰 화면에 서명 칸이 나옵니다. 손가락·펜으로 쓰고 [PC로 보내기]를 누르면 여기로 들어옵니다.\n"
+                            "서명은 전송이 끝나면 서버에서 바로 지워지며, 이 QR 은 이번 한 번만 씁니다.",
+                  foreground="#666", wraplength=side + 40, justify="center").pack(pady=(6, 0))
+        st = {"stop": False, "got": None, "msg": None}
+        base = f"{SIGN_DB_URL}/sign/{sid}.json"
+        hdr = {"Content-Type": "application/json", "User-Agent": f"smartpdfeditor/{APP_VER}"}
+
+        def worker():
+            try:
+                net_request(base, "PUT", hdr, json.dumps({"a": aspect, "t": {".sv": "timestamp"}}).encode(), limit=4096, timeout=10)
+            except Exception as ex:
+                code = getattr(ex, "code", None)
+                st["msg"] = ("서버에 서명 중계 규칙이 아직 없습니다. (관리자가 Firebase 규칙을 추가해야 합니다)" if code in (401, 403)
+                             else "서버에 연결하지 못했습니다: " + net_error_text(ex))
+                st["stop"] = True
+                return
+            st["msg"] = "휴대폰에서 QR 을 찍고 서명을 기다리는 중…"
+            t0 = time.time()
+            while not st["stop"] and time.time() - t0 < 600:
+                time.sleep(1.5)
+                try:
+                    d = json.loads(net_request(base, "GET", hdr, None, limit=200000, timeout=10) or b"null")
+                except Exception:
+                    continue
+                if d is None:
+                    st["msg"] = "연결이 끊어졌습니다. 창을 닫고 다시 시도해 주세요."
+                    break
+                if isinstance(d, dict) and isinstance(d.get("s"), str) and d["s"]:
+                    st["got"] = d["s"]
+                    break
+                if isinstance(d, dict) and d.get("o"):
+                    st["msg"] = "휴대폰이 연결되었습니다. 서명을 기다리는 중…"
+            if not st["got"] and not st["msg"].startswith("연결이"):
+                st["msg"] = st["msg"] if st["stop"] else "시간이 지나 끝났습니다. 다시 시도해 주세요."
+            try:
+                net_request(base, "DELETE", hdr, None, limit=1024, timeout=8)         # 받았든 못 받았든 서버에서 지움
+            except Exception:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
+        def close():
+            st["stop"] = True
+            try:
+                dlg.destroy()
+            except tk.TclError:
+                pass
+
+        def tick():
+            if not dlg.winfo_exists():
+                return
+            if st["got"]:
+                try:
+                    strokes = [[(float(x), float(y), float(tm)) for x, y, tm in s] for s in json.loads(st["got"]) if s]
+                except Exception:
+                    strokes = []
+                got = st["got"]
+                st["got"] = None
+                st["stop"] = True
+                close()
+                if strokes:
+                    on_strokes(strokes)
+                return
+            if st["msg"]:
+                stv.set(st["msg"])
+            dlg.after(400, tick)
+        ttk.Button(frm, text="닫기", command=close).pack(pady=(10, 0))
+        dlg.protocol("WM_DELETE_WINDOW", close)
+        dlg.bind("<Escape>", lambda e: close())
+        dlg.after(400, tick)
+        dlg._sign_url = url
+        return dlg
+
     def sign_pad(self, aspect=2.2, title="서명", who="", on_apply=None):
         """서명판: 마우스로 쓰고 [서명 넣기] 를 누르면 on_apply(png) 호출"""
         dlg = Popup(self.root)
@@ -3788,8 +3944,27 @@ class PageTools:
             m.add_command(label="이미지 파일에서 (도장 사진 등)...", command=from_file)
             m.tk_popup(dlg.winfo_pointerx(), dlg.winfo_pointery())
 
+        def from_phone(strokes):
+            st["stamp"] = None
+            st["strokes"][:] = [[(bx0 + x / 1000.0 * bw, by0 + y / 1000.0 * bh, tm) for x, y, tm in s] for s in strokes]
+            redraw_raw()
+            refresh()
+            try:
+                dlg.lift()
+                dlg.grab_set()
+            except tk.TclError:
+                pass
+
+        def phone():
+            try:
+                dlg.grab_release()
+            except tk.TclError:
+                pass
+            self.phone_sign_dialog(dlg, asp, from_phone)
+
         bt = ttk.Frame(top)
         bt.pack(fill="x", pady=(8, 0))
+        ttk.Button(bt, text="📱 휴대폰으로 서명", command=phone).pack(side="left", padx=(0, 6))
         ttk.Button(bt, text="↶ 한 획 지우기", command=undo).pack(side="left")
         ttk.Button(bt, text="다시 쓰기", command=clear).pack(side="left", padx=4)
         ttk.Button(bt, text="🔴 도장 이미지", command=pick_stamp).pack(side="left")
@@ -5968,14 +6143,16 @@ class App(PageTools):
         for val, ic, tip in (("width", "fit_w", "가로맞춤 — 폭에 맞춤 (Ctrl+1)"), ("height", "fit_h", "세로맞춤 — 한 쪽 전체 (Ctrl+2)"),
                              ("width_c", "fit_wc", "가로맞춤(여백 제외) — 쪽의 빈 가장자리를 빼고 내용이 폭에 꽉 차게 (Ctrl+3)"),
                              ("height_c", "fit_hc", "세로맞춤(여백 제외) — 쪽의 빈 가장자리를 빼고 내용이 한 화면에 꽉 차게 (Ctrl+4)")):
-            rb = ttk.Radiobutton(nav, value=val, variable=self.fit, style="Toolbutton", command=self.on_fit)
+            rb = ttk.Radiobutton(nav, value=val, variable=self.fit, style="Toolbutton")
+            rb.configure(command=lambda r=rb, v=val: (self.on_fit(), click_tip(r, *FIT_HELP[v])))
             self.set_icon(rb, ic, "bottom")
             rb.pack(side="left", padx=1)
             Tooltip(rb, tip)
         ssep()
         self.view_icons = {}
         for k, t, _ in VIEWS:
-            rb = ttk.Radiobutton(nav, value=t, variable=self.view_var, style="Toolbutton", command=self.on_view)
+            rb = ttk.Radiobutton(nav, value=t, variable=self.view_var, style="Toolbutton")
+            rb.configure(command=lambda r=rb, k_=k, t_=t: (self.on_view(), click_tip(r, t_, VIEW_HELP[k_])))
             self.set_icon(rb, "v_" + k, "bottom")
             self.view_icons[k] = rb
             rb.pack(side="left", padx=1)
@@ -8491,6 +8668,7 @@ class App(PageTools):
         "    서명판의 점선 = 서명 칸 크기 그대로 — 점선 밖으로는 써지지 않고, 칸 밖으로 넘치지 않습니다.\n"
         "    마우스·펜·터치로 쓰고 [서명 넣기] — 펜(붓펜·볼펜·만년필)·굵기·🎲 다른 느낌·쓴 그대로 선택,\n"
         "    🔴 도장 이미지(사진·저장된 도장) 사용, '이 서명을 저장해 두기'로 다음에 불러 쓰기\n"
+        "    📱 휴대폰으로 서명: QR 을 폰 카메라로 찍어 손가락·펜으로 쓰고 [PC로 보내기] → 서명판에 들어옴\n"
         "\n"
         "⑥ 넣은 글자 다시 고치기\n"
         "    팝업으로 넣은 글자는 다시 클릭하면 내용·정렬을 고치는 창이 열립니다.\n"

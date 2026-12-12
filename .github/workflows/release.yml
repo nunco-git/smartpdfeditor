@@ -65,7 +65,7 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed
           --name smartpdfeditor --icon smartpdfeditor.ico --version-file version_info.txt
-          --collect-all pymupdf smartpdfeditor.py
+          --collect-all pymupdf --hidden-import segno smartpdfeditor.py
 
       - name: exe 점검
         if: steps.ver.outputs.skip != '1'
@@ -80,7 +80,7 @@ jobs:
           python -m PyInstaller --noconfirm --onedir --windowed
           --distpath dist_dir --workpath build_dir
           --name smartpdfeditor --icon smartpdfeditor.ico --version-file version_info.txt
-          --collect-all pymupdf smartpdfeditor.py
+          --collect-all pymupdf --hidden-import segno smartpdfeditor.py
 
       - name: 폴더형 점검 · 포터블 zip 만들기
         if: steps.ver.outputs.skip != '1'

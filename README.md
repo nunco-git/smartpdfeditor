@@ -80,6 +80,7 @@ python smartpdfeditor.py
 이 프로그램은 [GNU Affero General Public License v3.0](LICENSE)(AGPL-3.0)으로 공개합니다.
 누구나 소스를 보고, 고치고, 다시 배포할 수 있으며, 다시 배포할 때에는 같은 라이선스로 소스를 공개해야 합니다.
 
+- QR 코드 생성: [segno](https://github.com/heuer/segno) — BSD-3-Clause
 - PDF 처리: [PyMuPDF](https://github.com/pymupdf/PyMuPDF) / MuPDF — AGPL-3.0, © Artifex Software, Inc.
 - 실행파일 제작: [PyInstaller](https://pyinstaller.org) (GPL, 실행파일 예외 조항 적용)
 - 화면: Python tkinter (PSF / Tcl·Tk 라이선스)

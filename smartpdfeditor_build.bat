@@ -51,19 +51,19 @@ set "BIN=--only-binary=:all: --prefer-binary"
 set "HOSTS=--trusted-host pypi.org --trusted-host files.pythonhosted.org"
 
 echo     방법 1: 완성본으로 설치 (PyMuPDF 1.x)
-%PY% -m pip install --upgrade %BIN% "pymupdf<2" pyinstaller >>"%LOG%" 2>&1
+%PY% -m pip install --upgrade %BIN% "pymupdf<2" segno pyinstaller >>"%LOG%" 2>&1
 if not errorlevel 1 goto :installed
 
 echo     방법 2: 검증된 이전 버전(PyMuPDF 1.x)으로 설치
-%PY% -m pip install --upgrade %BIN% "pymupdf<2" pyinstaller >>"%LOG%" 2>&1
+%PY% -m pip install --upgrade %BIN% "pymupdf<2" segno pyinstaller >>"%LOG%" 2>&1
 if not errorlevel 1 goto :installed
 
 echo     방법 3: 사용자 폴더에 설치 (권한 문제 대비)
-%PY% -m pip install --user --upgrade %BIN% "pymupdf<2" pyinstaller >>"%LOG%" 2>&1
+%PY% -m pip install --user --upgrade %BIN% "pymupdf<2" segno pyinstaller >>"%LOG%" 2>&1
 if not errorlevel 1 goto :installed
 
 echo     방법 4: 보안 인증서 검사 우회 (회사/기관 보안망 대비)
-%PY% -m pip install --user --upgrade %BIN% %HOSTS% "pymupdf<2" pyinstaller >>"%LOG%" 2>&1
+%PY% -m pip install --user --upgrade %BIN% %HOSTS% "pymupdf<2" segno pyinstaller >>"%LOG%" 2>&1
 if not errorlevel 1 goto :installed
 
 echo.
@@ -103,7 +103,7 @@ echo [3/4] 실행파일 만드는 중... (1~3분 걸립니다)
 if exist "smartpdfeditor.exe" del /q "smartpdfeditor.exe" >nul 2>&1
 %PY% -m PyInstaller --noconfirm --clean --onefile --windowed ^
     --name smartpdfeditor %ICON% %VERF% ^
-    --collect-all pymupdf ^
+    --collect-all pymupdf --hidden-import segno ^
     smartpdfeditor.py
 if errorlevel 1 (
     echo [오류] 실행파일 만들기에 실패했습니다. 위 메시지를 확인해주세요.
