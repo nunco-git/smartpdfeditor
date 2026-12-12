@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.09"
+APP_VER = "1.1.10"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -416,7 +416,7 @@ HELP_SECTIONS = [
         ("소", "수정 — 손글씨 서명"),
         "'서명·(인)·날인'이 적힌 칸은 보라색 ✍ 로 표시되고, 누르면 서명판이 열립니다. 다른 곳은 [✍ 서명] 단추(수정 도구 옆) 후 칸을 클릭·끌기, 또는 오른쪽 클릭 → [여기에 서명하기].",
         "마우스·펜·터치로 쓰고 [✔ 서명 넣기]를 누르면 칸에 꼭 맞게 들어갑니다. 펜(붓펜·볼펜·만년필·무작위) · 굵기 · 🎲 다른 느낌 · 쓴 그대로 · ↶ 한 획 지우기 · 미리보기.",
-        "📱 휴대폰으로 서명: 서명판의 [📱 휴대폰으로 서명]을 누르면 QR 이 뜹니다. 폰 카메라로 찍어 나온 화면에 손가락·펜으로 쓰고 [PC로 보내기]를 누르면 PC 서명판에 들어오고, 펜·굵기를 다시 골라 [서명 넣기]를 누르면 됩니다. (PC와 폰이 같은 네트워크일 필요는 없고 인터넷만 되면 됩니다. 서명은 전달 후 서버에서 바로 지워집니다)",
+        "📱 휴대폰에서 서명: 서명판의 [📱 QR코드 촬영해서 휴대폰에서 서명하기]을 누르면 QR 이 뜹니다. 폰 카메라로 찍어 나온 화면에 손가락·펜으로 쓰고 [PC로 보내기]를 누르면 PC 서명판에 들어오고, 펜·굵기를 다시 골라 [서명 넣기]를 누르면 됩니다. (PC와 폰이 같은 네트워크일 필요는 없고 인터넷만 되면 됩니다. 서명은 전달 후 서버에서 바로 지워집니다)",
         "🔴 저장된 서명·도장 불러오기: 저장해 둔 서명이나 사진 파일을 같은 판에서 쓸 수 있습니다. 서명을 쓴 뒤 [💾 이 서명 저장]을 누르면 목록에 보관되고, 다른 PDF에서도 불러 쓸 수 있습니다. 서명 칸 왼쪽에 이름이 적혀 있으면 [이름] 칸에 자동으로 들어가 그 이름으로 저장되며, 불러오기 창에서는 서명 그림이 이름·날짜와 함께 목록으로 나오고 이름으로 검색할 수 있습니다. 서명은 PDF에 그림으로 들어가며 Ctrl+Z 로 되돌립니다.",
         ("소", "색칠 — 형광펜"),
         "글자를 클릭하거나 영역을 끌어서 칠합니다.",
@@ -1061,6 +1061,14 @@ class Popup(tk.Toplevel):
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         x = min(max(0, self._px - 40), max(0, sw - w - 8))
         y = min(max(0, self._py + 14), max(0, sh - h - 70))
+        if getattr(self, "center", False):              # 부모 창(없으면 화면)의 가운데에 뜸
+            try:
+                m = self.master.winfo_toplevel()
+                cx, cy = m.winfo_rootx() + m.winfo_width() // 2, m.winfo_rooty() + m.winfo_height() // 2
+            except tk.TclError:
+                cx, cy = sw // 2, sh // 2
+            x = min(max(0, cx - w // 2), max(0, sw - w - 8))
+            y = min(max(0, cy - h // 2), max(0, sh - h - 70))
         self.geometry(f"+{x}+{y}")
         self.deiconify()
         self.lift()
@@ -3727,7 +3735,8 @@ class PageTools:
         qr = segno.make(url, error="m")
         mat = [list(r) for r in qr.matrix]
         dlg = Popup(self.root)
-        dlg.title("휴대폰으로 서명")
+        dlg.center = True
+        dlg.title("QR코드 촬영해서 휴대폰에서 서명하기")
         dlg.transient(parent)
         dlg.resizable(False, False)
         frm = ttk.Frame(dlg, padding=12)
@@ -3818,6 +3827,7 @@ class PageTools:
     def sign_pad(self, aspect=2.2, title="서명", who="", on_apply=None):
         """서명판: 마우스로 쓰고 [서명 넣기] 를 누르면 on_apply(png) 호출"""
         dlg = Popup(self.root)
+        dlg.center = True                                   # 프로그램 창 가운데에 뜸
         dlg.title(title)
         dlg.transient(self.root)
         W = 760
@@ -3931,6 +3941,7 @@ class PageTools:
         def pick_stamp():
             fs = sorted(self.stamp_files(), reverse=True)
             dd = Popup(dlg)
+            dd.center = True
             dd.title("저장된 서명·도장")
             dd.transient(dlg)
             dd.geometry("640x470")
@@ -4059,14 +4070,14 @@ class PageTools:
 
         bt = ttk.Frame(top)
         bt.pack(fill="x", pady=(8, 0))
-        ttk.Button(bt, text="📱 휴대폰으로 서명", command=phone).pack(side="left", padx=(0, 6))
+        tk.Button(bt, text="📱 QR코드 촬영해서 휴대폰에서 서명하기", command=phone, bg="#1971c2", fg="#ffffff", activebackground="#1864ab",
+                  activeforeground="#ffffff", font=("맑은 고딕", 10, "bold"), relief="flat", bd=0, padx=10, pady=4,
+                  cursor="hand2").pack(side="left", padx=(0, 8))
         ttk.Button(bt, text="↶ 한 획 지우기", command=undo).pack(side="left")
         ttk.Button(bt, text="다시 쓰기", command=clear).pack(side="left", padx=4)
         ttk.Button(bt, text="🔴 저장된 서명·도장 불러오기", command=pick_stamp).pack(side="left")
         ttk.Button(bt, text="💾 이 서명 저장", command=lambda: save_now()).pack(side="left", padx=(6, 0))
         ttk.Checkbutton(bt, text="넣을 때 같이 저장", variable=save_v).pack(side="left", padx=(10, 2))
-        ttk.Label(bt, text="이름").pack(side="left", padx=(6, 2))
-        ttk.Entry(bt, textvariable=name_v, width=9).pack(side="left")
 
         def cur_png():
             refresh()
@@ -8816,7 +8827,7 @@ class App(PageTools):
         "    서명판의 점선 = 서명 칸 크기 그대로 — 점선 밖으로는 써지지 않고, 칸 밖으로 넘치지 않습니다.\n"
         "    마우스·펜·터치로 쓰고 [서명 넣기] — 펜(붓펜·볼펜·만년필)·굵기·🎲 다른 느낌·쓴 그대로 선택,\n"
         "    💾 이 서명 저장 → 다른 PDF에서도 [🔴 저장된 서명·도장 불러오기]로 사용\n"
-        "    📱 휴대폰으로 서명: QR 을 폰 카메라로 찍어 손가락·펜으로 쓰고 [PC로 보내기] → 서명판에 들어옴\n"
+        "    📱 QR코드 촬영해서 휴대폰에서 서명하기: QR 을 폰 카메라로 찍어 손가락·펜으로 쓰고 [PC로 보내기] → 서명판에 들어옴\n"
         "\n"
         "⑥ 넣은 글자 다시 고치기\n"
         "    팝업으로 넣은 글자는 다시 클릭하면 내용·정렬을 고치는 창이 열립니다.\n"
