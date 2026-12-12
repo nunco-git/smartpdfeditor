@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.84"
+APP_VER = "1.0.85"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4002,8 +4002,9 @@ class PageTools:
                         vseg((r.x0 + r.x1) / 2, r.y0, r.y1)
         return hs, vs
 
-    def cell_rect_at(self, page, pt, segs=None):
-        """pt(회전 0 기준 좌표)를 둘러싼 칸(선으로 둘러싸인 사각형). 못 찾으면 None"""
+    def cell_rect_at(self, page, pt, segs=None, lenient=False):
+        """pt(회전 0 기준 좌표)를 둘러싼 칸(선으로 둘러싸인 사각형). 못 찾으면 None
+        lenient: 왼쪽·오른쪽 바깥 세로선이 없는 표(가로줄만 있는 양식)도 가로줄 끝까지를 칸으로 봄"""
         segs = segs or self._pt_segs(page)
         if segs is None:
             return None
@@ -4013,6 +4014,14 @@ class PageTools:
         dns = [y for y, a, b in hs if y > pt.y + 0.5 and a - tol <= pt.x <= b + tol]
         lfs = [x for x, a, b in vs if x < pt.x - 0.5 and a - tol <= pt.y <= b + tol]
         rts = [x for x, a, b in vs if x > pt.x + 0.5 and a - tol <= pt.y <= b + tol]
+        if lenient and ups and dns and not (lfs and rts):
+            yu, yd = max(ups), min(dns)
+            cov = [(a, b) for y, a, b in hs if (abs(y - yu) < 0.8 or abs(y - yd) < 0.8) and a - tol <= pt.x <= b + tol]
+            if cov:
+                if not lfs:
+                    lfs = [max(a for a, b in cov)]
+                if not rts:
+                    rts = [min(b for a, b in cov)]
         if not (ups and dns and lfs and rts):
             return None
         r = fitz.Rect(max(lfs), max(ups), min(rts), min(dns))
@@ -4250,10 +4259,10 @@ class PageTools:
 
     # ───────── 신청서 칸 자동 찾기 · 한꺼번에 채우기 ─────────
     def detect_form_fields(self, p, split=True):
-        """쪽 p 에서 '이름표(글자) 옆의 빈 칸'을 자동으로 찾음 → [{"label","rect","size"}] (회전 0 기준, 위→아래 순)
-        · 선으로 된 표: 글자가 든 칸의 오른쪽 이웃 칸이 비어 있으면 입력칸. 이름표 칸에 줄이 여러 개면(이름/주소/연락처)
-          split 일 때 줄마다 따로 칸을 나눔
-        · 선이 없는 서류: ':' 로 끝나는 글자 오른쪽의 빈 자리"""
+        """쪽 p 에서 '이름표(글자) 옆의 빈 자리'를 자동으로 찾음 → [{"label","rect","size"}] (회전 0 기준, 위→아래 순)
+        ① 글자가 든 칸의 오른쪽 이웃 칸이 비어 있으면 입력칸 (이름표 칸에 줄이 여러 개면 줄마다 나눔)
+        ② 이웃 칸이 없으면, 이름표와 같은 칸 안의 오른쪽 빈 자리 ('① 성명 ........' 꼴)
+        ③ 칸 선이 없으면 ':' 로 끝나는 글(또는 ① 같은 번호 글) 오른쪽 빈 자리 · '(전화번호:   )' 괄호 안"""
         page = self.doc[p]
         segs = self._pt_segs(page)
         with unrotated(page):
@@ -4273,51 +4282,135 @@ class PageTools:
                 lines.append({"text": txt, "rect": fitz.Rect(ln["bbox"]), "size": sp[0]["size"]})
         if not lines:
             return []
+        W = page.rect.width
 
         def empty(r):
             inner = fitz.Rect(r.x0 + 1, r.y0 + 1, r.x1 - 1, r.y1 - 1)
             with unrotated(page):
                 return not page.get_text("text", clip=inner).strip()
+
+        def skip_text(s):
+            c = re.sub(r"\s+", "", s)
+            return (len(s) > 34 or s[:1] in "※*■[" or re.match(r"\d+[\.\)]", c) or c.endswith(("갈음", "있습니다", "증명서"))
+                    or s.endswith(("니다.", "다.", "귀하", "바랍니다"))
+                    or "서식" in s or "㎜" in s or "mm" in s
+                    or re.search(r"(신청서|지정서|내역서|통보서|신고서|동의서|확인서|계획서)$", c) or re.fullmatch(r"(제호|년월일|없음|직인)", c)
+                    or re.fullmatch(r"\d+[일월년]?", c) or (c.startswith("(") and c.endswith(")") and ":" not in c)
+                    )
+
+        def right_limit(r, x_max):
+            """줄 r 오른쪽에서 다음 글자가 나오기 전까지의 x (x_max 이내)"""
+            nxt = [w for w in words if w[0] > r.x1 + 1 and w[1] < r.y1 - 2 and w[3] > r.y0 + 2]
+            return min([w[0] for w in nxt] + [x_max]) - 2
+
+        fills = []
+        try:
+            with unrotated(page):
+                for dr in page.get_drawings():
+                    f = dr.get("fill")
+                    if f and "f" in dr.get("type", "") and sum(f[:3]) / 3 < 0.93 and dr["rect"].get_area() > 60:
+                        fills.append(fitz.Rect(dr["rect"]))
+        except Exception:
+            pass
+
+        def shaded(r):
+            c = fitz.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+            return any(c in f for f in fills)
+
+        def below_ok(cell, mid):
+            bl = self.cell_rect_at(page, fitz.Point((cell.x0 + cell.x1) / 2, cell.y1 + 3), segs, lenient=True)
+            if bl is None or bl.width < 20 or bl.height < 10 or abs(bl.x0 - cell.x0) >= 4 or not empty(bl):
+                return False
+            lh = self.cell_rect_at(page, fitz.Point(cell.x0 - 3, mid), segs, lenient=True)
+            lb = self.cell_rect_at(page, fitz.Point(bl.x0 - 3, (bl.y0 + bl.y1) / 2), segs, lenient=True)
+            return _below_same(lh, lb)
+
+        def _below_same(lh, lb):
+            if lb is None:
+                return lh is None
+            return empty(lb) or (lh is not None and abs(lh.y0 - lb.y0) < 3 and abs(lh.y1 - lb.y1) < 3)
+
         out, used, seen_nb = [], set(), set()
         groups = {}
         if segs is not None:
             for ln in lines:
                 c = fitz.Point((ln["rect"].x0 + ln["rect"].x1) / 2, (ln["rect"].y0 + ln["rect"].y1) / 2)
-                cell = self.cell_rect_at(page, c, segs)
+                cell = self.cell_rect_at(page, c, segs, lenient=True)
                 if cell is None:
                     continue
                 groups.setdefault((round(cell.x0), round(cell.y0), round(cell.x1), round(cell.y1)), (cell, []))[1].append(ln)
         for _k, (cell, lns) in groups.items():
             lns.sort(key=lambda l: l["rect"].y0)
+            if all(skip_text(l["text"]) for l in lns):
+                continue
             mid = (cell.y0 + cell.y1) / 2
-            nb = self.cell_rect_at(page, fitz.Point(cell.x1 + 3, mid), segs)
-            if nb is None or nb.x0 < cell.x1 - 3 or nb.x0 > cell.x1 + 12 or not empty(nb):
-                continue
-            kn = (round(nb.x0), round(nb.y0), round(nb.x1), round(nb.y1))
-            if kn in seen_nb:
-                continue
-            seen_nb.add(kn)
+            nb = self.cell_rect_at(page, fitz.Point(cell.x1 + 3, mid), segs, lenient=True)
+            if (nb is not None and cell.x1 - 3 <= nb.x0 <= cell.x1 + 12 and nb.width >= 20 and nb.height >= 8
+                    and empty(nb) and not shaded(nb) and not any(skip_text(l["text"]) for l in lns)):
+                kn = (round(nb.x0), round(nb.y0), round(nb.x1), round(nb.y1))
+                if kn not in seen_nb:
+                    seen_nb.add(kn)
+                    for l in lns:
+                        used.add(id(l))
+                    if split and len(lns) > 1 and nb.height >= 8 * len(lns):
+                        cs = [(l["rect"].y0 + l["rect"].y1) / 2 for l in lns]
+                        for i, l in enumerate(lns):
+                            top = nb.y0 if i == 0 else (cs[i - 1] + cs[i]) / 2
+                            bot = nb.y1 if i == len(lns) - 1 else (cs[i] + cs[i + 1]) / 2
+                            out.append({"label": l["text"], "rect": fitz.Rect(nb.x0, top, nb.x1, bot), "size": l["size"]})
+                    else:
+                        out.append({"label": " ".join(l["text"] for l in lns), "rect": fitz.Rect(nb), "size": lns[0]["size"]})
+                    continue
+            # ② 같은 칸 안의 오른쪽 빈 자리 · 없으면 ③ 칸 바로 아래 빈 칸 (머리글 아래에 쓰는 표)
             for l in lns:
-                used.add(id(l))
-            if split and len(lns) > 1 and nb.height >= 8 * len(lns):
-                cs = [(l["rect"].y0 + l["rect"].y1) / 2 for l in lns]
-                for i, l in enumerate(lns):
-                    top = nb.y0 if i == 0 else (cs[i - 1] + cs[i]) / 2
-                    bot = nb.y1 if i == len(lns) - 1 else (cs[i] + cs[i + 1]) / 2
-                    out.append({"label": l["text"], "rect": fitz.Rect(nb.x0, top, nb.x1, bot), "size": l["size"]})
-            else:
-                out.append({"label": " ".join(l["text"] for l in lns), "rect": fitz.Rect(nb), "size": lns[0]["size"]})
-        # 선이 없는 서류: '성명:' 처럼 : 로 끝나는 글 오른쪽 빈 자리
+                if skip_text(l["text"]) or len(l["text"]) < 2:
+                    continue
+                r = l["rect"]
+                x_end = right_limit(r, cell.x1) - 1
+                centered = abs((r.x0 + r.x1) / 2 - (cell.x0 + cell.x1) / 2) < 0.12 * cell.width
+                if x_end - (r.x1 + 3) >= 40 and not (centered and len(lns) <= 2 and len(l["text"]) <= 14 and below_ok(cell, mid)):
+                    used.add(id(l))
+                    out.append({"label": l["text"], "rect": fitz.Rect(r.x1 + 3, r.y0 - 1.5, x_end, r.y1 + 1.5), "size": l["size"]})
+                elif len(lns) <= 2 and len(l["text"]) <= 14:
+                    bl = self.cell_rect_at(page, fitz.Point((cell.x0 + cell.x1) / 2, cell.y1 + 3), segs, lenient=True)
+                    if bl is not None and bl.width >= 20 and bl.height >= 10 and abs(bl.x0 - cell.x0) < 4 and empty(bl):
+                        # 머리글 아래 칸인지: 두 칸 왼쪽에 같은 이름표 칸(두 줄에 걸친)이 있거나 둘 다 없어야 함
+                        lh = self.cell_rect_at(page, fitz.Point(cell.x0 - 3, mid), segs, lenient=True)
+                        lb = self.cell_rect_at(page, fitz.Point(bl.x0 - 3, (bl.y0 + bl.y1) / 2), segs, lenient=True)
+                        same = _below_same(lh, lb)
+                        kb = (round(bl.x0), round(bl.y0), round(bl.x1), round(bl.y1))
+                        if same and kb not in seen_nb and not shaded(bl):
+                            seen_nb.add(kb)
+                            used.add(id(l))
+                            out.append({"label": l["text"], "rect": fitz.Rect(bl), "size": l["size"]})
+        # ③ 칸 선이 없거나 위에서 못 찾은 줄: ':' 로 끝나는 글 · 괄호 안 · ① 번호 글
         for l in lines:
-            if id(l) in used or not l["text"].rstrip().endswith((":", "\uff1a")):
+            if id(l) in used or skip_text(l["text"]):
                 continue
             r = l["rect"]
-            right = [w for w in words if w[0] > r.x1 + 1 and w[1] < r.y1 - 2 and w[3] > r.y0 + 2]
-            x_end = min([w[0] for w in right] + [page.rect.x1 - 30]) - 3
-            if x_end - (r.x1 + 3) >= 40:
-                out.append({"label": l["text"].rstrip(": \uff1a"), "rect": fitz.Rect(r.x1 + 3, r.y0 - 2, x_end, r.y1 + 2), "size": l["size"]})
-        out.sort(key=lambda f: (round(f["rect"].y0 / 4), f["rect"].x0))
-        return out
+            lw = [w for w in words if w[1] < r.y1 - 1 and w[3] > r.y0 + 1 and r.x0 - 1 <= w[0] <= r.x1 + 1]
+            lw.sort(key=lambda w: w[0])
+            colon = [w for w in lw if w[4].rstrip().endswith((":", "\uff1a"))]
+            if colon:                                   # '(전화번호: )' 처럼 ':' 뒤에 다음 글자가 있으면 그 앞까지
+                w = colon[-1]
+                nxt = [v for v in lw if v[0] > w[2] + 0.5]
+                x0 = w[2] + 3
+                x_end = (nxt[0][0] if nxt else right_limit(fitz.Rect(w[:4]), W - 30)) - 3
+                lab = l["text"].split(":")[0].split("\uff1a")[0].strip("( ") or l["text"]
+            elif l["text"][:1] in "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮" and len(l["text"]) <= 24:
+                x0, x_end, lab = r.x1 + 3, right_limit(r, W - 30) - 3, l["text"]
+            else:
+                continue
+            if x_end - x0 >= 40:
+                out.append({"label": lab, "rect": fitz.Rect(x0, r.y0 - 2, x_end, r.y1 + 2), "size": l["size"]})
+        res = []
+        for f in out:                                   # 너무 작거나 거꾸로 된 칸 · 겹치는 칸은 버림
+            r = f["rect"]
+            if r.height < 6 or r.width < 20 or any(fitz.Rect(r) & g["rect"] and (fitz.Rect(r) & g["rect"]).get_area() > 0.6 * r.get_area() for g in res):
+                continue
+            res.append(f)
+        res.sort(key=lambda f: (round(f["rect"].y0 / 4), f["rect"].x0))
+        return res
 
     def form_fill_dialog(self):
         """신청서 칸 자동 찾기: 이름표 옆 빈 칸을 찾아 '이름표 [입력]' 목록으로 보여 주고, 적은 것만 한꺼번에 채움"""
