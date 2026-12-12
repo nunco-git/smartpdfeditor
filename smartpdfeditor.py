@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.83"
+APP_VER = "1.0.84"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3964,8 +3964,8 @@ class PageTools:
 
     # ───────── 빈 칸에 글자 직접 쓰기 / 입력칸 클릭 입력 ─────────
     # ── 칸 찾기: 클릭한 자리를 둘러싼 선(표의 칸)을 찾음
-    def cell_rect_at(self, page, pt):
-        """pt(회전 0 기준 좌표)를 둘러싼 칸(선으로 둘러싸인 사각형). 못 찾으면 None"""
+    def _pt_segs(self, page):
+        """쪽의 가로·세로 선 조각 [(y, x0, x1)], [(x, y0, y1)] (회전 0 기준). 못 읽으면 None"""
         hs, vs = [], []
         with unrotated(page):
             try:
@@ -4000,6 +4000,14 @@ class PageTools:
                         hseg((r.y0 + r.y1) / 2, r.x0, r.x1)
                     elif r.width <= 2.5:
                         vseg((r.x0 + r.x1) / 2, r.y0, r.y1)
+        return hs, vs
+
+    def cell_rect_at(self, page, pt, segs=None):
+        """pt(회전 0 기준 좌표)를 둘러싼 칸(선으로 둘러싸인 사각형). 못 찾으면 None"""
+        segs = segs or self._pt_segs(page)
+        if segs is None:
+            return None
+        hs, vs = segs
         tol = 2.0
         ups = [y for y, a, b in hs if y < pt.y - 0.5 and a - tol <= pt.x <= b + tol]
         dns = [y for y, a, b in hs if y > pt.y + 0.5 and a - tol <= pt.x <= b + tol]
@@ -4239,6 +4247,204 @@ class PageTools:
             recs.append((self.path, p, fitz.Rect(rect), opt))
         del recs[:-200]
         self._pt_finish([p], "칸에 넣었습니다. 글자를 다시 클릭하면 내용·정렬을 고칠 수 있습니다. (Ctrl+Z 되돌리기)")
+
+    # ───────── 신청서 칸 자동 찾기 · 한꺼번에 채우기 ─────────
+    def detect_form_fields(self, p, split=True):
+        """쪽 p 에서 '이름표(글자) 옆의 빈 칸'을 자동으로 찾음 → [{"label","rect","size"}] (회전 0 기준, 위→아래 순)
+        · 선으로 된 표: 글자가 든 칸의 오른쪽 이웃 칸이 비어 있으면 입력칸. 이름표 칸에 줄이 여러 개면(이름/주소/연락처)
+          split 일 때 줄마다 따로 칸을 나눔
+        · 선이 없는 서류: ':' 로 끝나는 글자 오른쪽의 빈 자리"""
+        page = self.doc[p]
+        segs = self._pt_segs(page)
+        with unrotated(page):
+            d = page.get_text("dict")
+            words = page.get_text("words")
+        lines = []
+        for b in d.get("blocks", []):
+            if b.get("type") != 0:
+                continue
+            for ln in b["lines"]:
+                if ln.get("dir", (1, 0)) != (1, 0) and abs(ln["dir"][1]) > 0.01:
+                    continue
+                sp = [s for s in ln["spans"] if s["text"].strip()]
+                if not sp:
+                    continue
+                txt = "".join(s["text"] for s in sp).strip()
+                lines.append({"text": txt, "rect": fitz.Rect(ln["bbox"]), "size": sp[0]["size"]})
+        if not lines:
+            return []
+
+        def empty(r):
+            inner = fitz.Rect(r.x0 + 1, r.y0 + 1, r.x1 - 1, r.y1 - 1)
+            with unrotated(page):
+                return not page.get_text("text", clip=inner).strip()
+        out, used, seen_nb = [], set(), set()
+        groups = {}
+        if segs is not None:
+            for ln in lines:
+                c = fitz.Point((ln["rect"].x0 + ln["rect"].x1) / 2, (ln["rect"].y0 + ln["rect"].y1) / 2)
+                cell = self.cell_rect_at(page, c, segs)
+                if cell is None:
+                    continue
+                groups.setdefault((round(cell.x0), round(cell.y0), round(cell.x1), round(cell.y1)), (cell, []))[1].append(ln)
+        for _k, (cell, lns) in groups.items():
+            lns.sort(key=lambda l: l["rect"].y0)
+            mid = (cell.y0 + cell.y1) / 2
+            nb = self.cell_rect_at(page, fitz.Point(cell.x1 + 3, mid), segs)
+            if nb is None or nb.x0 < cell.x1 - 3 or nb.x0 > cell.x1 + 12 or not empty(nb):
+                continue
+            kn = (round(nb.x0), round(nb.y0), round(nb.x1), round(nb.y1))
+            if kn in seen_nb:
+                continue
+            seen_nb.add(kn)
+            for l in lns:
+                used.add(id(l))
+            if split and len(lns) > 1 and nb.height >= 8 * len(lns):
+                cs = [(l["rect"].y0 + l["rect"].y1) / 2 for l in lns]
+                for i, l in enumerate(lns):
+                    top = nb.y0 if i == 0 else (cs[i - 1] + cs[i]) / 2
+                    bot = nb.y1 if i == len(lns) - 1 else (cs[i] + cs[i + 1]) / 2
+                    out.append({"label": l["text"], "rect": fitz.Rect(nb.x0, top, nb.x1, bot), "size": l["size"]})
+            else:
+                out.append({"label": " ".join(l["text"] for l in lns), "rect": fitz.Rect(nb), "size": lns[0]["size"]})
+        # 선이 없는 서류: '성명:' 처럼 : 로 끝나는 글 오른쪽 빈 자리
+        for l in lines:
+            if id(l) in used or not l["text"].rstrip().endswith((":", "\uff1a")):
+                continue
+            r = l["rect"]
+            right = [w for w in words if w[0] > r.x1 + 1 and w[1] < r.y1 - 2 and w[3] > r.y0 + 2]
+            x_end = min([w[0] for w in right] + [page.rect.x1 - 30]) - 3
+            if x_end - (r.x1 + 3) >= 40:
+                out.append({"label": l["text"].rstrip(": \uff1a"), "rect": fitz.Rect(r.x1 + 3, r.y0 - 2, x_end, r.y1 + 2), "size": l["size"]})
+        out.sort(key=lambda f: (round(f["rect"].y0 / 4), f["rect"].x0))
+        return out
+
+    def form_fill_dialog(self):
+        """신청서 칸 자동 찾기: 이름표 옆 빈 칸을 찾아 '이름표 [입력]' 목록으로 보여 주고, 적은 것만 한꺼번에 채움"""
+        if not self._pt_need_doc():
+            return
+        tab0 = self.tab
+        dlg = Popup(self.root)
+        dlg.title("신청서 칸 자동 찾기 · 채우기")
+        dlg.transient(self.root)
+        top = ttk.Frame(dlg, padding=(10, 10, 10, 0))
+        top.pack(fill="x")
+        pg_v = tk.IntVar(value=self.page_no + 1)
+        split_v = tk.BooleanVar(value=True)
+        ttk.Label(top, text="쪽").pack(side="left")
+        ttk.Spinbox(top, from_=1, to=len(self.doc), textvariable=pg_v, width=5).pack(side="left", padx=4)
+        ttk.Checkbutton(top, text="칸 안에 이름·주소·연락처처럼 줄이 여러 개면 줄마다 나눔", variable=split_v).pack(side="left", padx=8)
+        info = tk.StringVar()
+        ttk.Label(dlg, textvariable=info, foreground="#555", padding=(10, 4)).pack(anchor="w")
+        box = ttk.Frame(dlg, padding=(10, 0))
+        box.pack(fill="both", expand=True)
+        cv = tk.Canvas(box, width=470, height=300, highlightthickness=0)
+        sb = ttk.Scrollbar(box, orient="vertical", command=cv.yview)
+        inner = ttk.Frame(cv)
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=inner, anchor="nw")
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        opt_f = ttk.Frame(dlg, padding=(10, 6, 10, 0))
+        opt_f.pack(fill="x")
+        sz_v = tk.StringVar(value="")
+        col_v = tk.StringVar(value="검정")
+        ttk.Label(opt_f, text="글자 크기").pack(side="left")
+        ttk.Spinbox(opt_f, textvariable=sz_v, from_=5, to=40, width=5).pack(side="left", padx=(4, 2))
+        ttk.Label(opt_f, text="(비우면 이름표와 같은 크기)", foreground="#777").pack(side="left", padx=(0, 10))
+        ttk.Label(opt_f, text="색").pack(side="left")
+        ttk.Combobox(opt_f, textvariable=col_v, values=list(PageTools.HF_COLORS), width=7, state="readonly").pack(side="left", padx=4)
+        st = {"fields": [], "vars": [], "p": 0}
+
+        def alive():
+            if self.tab is not tab0 or not dlg.winfo_exists():
+                try:
+                    dlg.destroy()
+                except tk.TclError:
+                    pass
+                return False
+            return True
+
+        def show(i):
+            try:
+                self.cv.delete("sel")
+                x0, y0, x1, y1 = self.page_to_canvas_rect(st["p"], st["fields"][i]["rect"])
+                self.cv.create_rectangle(x0, y0, x1, y1, outline="#e8001a", width=2, tags="sel")
+            except Exception:
+                pass
+
+        def scan(_=None):
+            if not alive():
+                return
+            for w in inner.winfo_children():
+                w.destroy()
+            try:
+                p = max(0, min(len(self.doc) - 1, int(pg_v.get()) - 1))
+            except (tk.TclError, ValueError):
+                p = self.page_no
+            st["p"] = p
+            self.goto(p)
+            try:
+                fields = self.detect_form_fields(p, split_v.get())
+            except Exception as ex:
+                fields = []
+                info.set(f"칸을 찾는 중 문제가 생겼습니다: {ex}")
+            st["fields"], st["vars"] = fields, []
+            if not fields:
+                info.set("이름표 옆의 빈 칸을 찾지 못했습니다. (표 선이 없거나 이미 채워진 쪽일 수 있습니다) "
+                         "이럴 땐 ✎ 수정 도구로 칸을 클릭하거나 범위를 끌어서 입력하세요.")
+                return
+            info.set(f"{p + 1}쪽에서 {len(fields)}칸을 찾았습니다. 쓸 칸만 적고 [채우기]를 누르세요. (Enter = 다음 칸, 비운 칸은 건너뜀)")
+            ents = []
+            for i, f in enumerate(fields):
+                v = tk.StringVar()
+                st["vars"].append(v)
+                ttk.Label(inner, text=f["label"][:22], width=24, anchor="e").grid(row=i, column=0, padx=(0, 6), pady=2)
+                e = ttk.Entry(inner, textvariable=v, width=40)
+                e.grid(row=i, column=1, pady=2)
+                e.bind("<FocusIn>", lambda ev, i=i: show(i))
+                ents.append(e)
+            for i, e in enumerate(ents):
+                e.bind("<Return>", lambda ev, i=i: ents[(i + 1) % len(ents)].focus_set())
+            ents[0].focus_set()
+
+        def fill():
+            if not alive():
+                return
+            todo = [(f, v.get()) for f, v in zip(st["fields"], st["vars"]) if v.get().strip()]
+            if not todo:
+                info.set("적은 칸이 없습니다.")
+                return
+            try:
+                sz = float(sz_v.get()) if sz_v.get().strip() else None
+            except ValueError:
+                sz = None
+            col = PageTools.HF_COLORS.get(col_v.get(), (0, 0, 0))
+            p = st["p"]
+            try:
+                self.push_undo()
+                for f, text in todo:
+                    opt = dict(text=text, size=sz or max(8.0, min(14.0, f["size"])), color=col, color_name=col_v.get(),
+                               align=0, align_name="왼쪽", valign="가운데", fit=True, erase=False)
+                    self.put_text_in_cell(p, f["rect"], opt)
+                self.cv.delete("sel")
+                dlg.destroy()
+                self._pt_finish([p], f"{len(todo)}칸을 채웠습니다. (Ctrl+Z 되돌리기) 글자를 고치려면 ✎ 수정 도구로 다시 클릭하세요.")
+            except Exception as ex:
+                messagebox.showerror(APP, f"채우기 실패:\n{ex}", parent=dlg)
+
+        b = ttk.Frame(dlg, padding=10)
+        b.pack(fill="x")
+        ttk.Button(b, text="닫기", command=lambda: (self.cv.delete("sel"), dlg.destroy())).pack(side="right")
+        ttk.Button(b, text="채우기", command=fill).pack(side="right", padx=4)
+        ttk.Button(b, text="다시 찾기", command=scan).pack(side="left")
+        dlg.bind("<Escape>", lambda e: (self.cv.delete("sel"), dlg.destroy()))
+        dlg.after(50, scan)
+        self._ff_dlg = dlg
+        self._ff_scan = scan
+        self._ff_st = st
+
 
 
 class App(PageTools):
@@ -4772,6 +4978,7 @@ class App(PageTools):
         pm.add_command(label="쪽 번호 · 머리글/바닥글 넣기...", command=self.headfoot_dialog)
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
+        pm.add_command(label="신청서 칸 자동 찾기 · 채우기...", command=self.form_fill_dialog)
         mb.add_cascade(label="페이지", menu=pm)
 
         bm = tk.Menu(mb, tearoff=0)
