@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.97"
+APP_VER = "1.0.98"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -1460,6 +1460,17 @@ def desktop_dir():
 def has_desktop_shortcut():
     try:
         return os.path.exists(os.path.join(desktop_dir(), SHORTCUT_NAME))
+    except Exception:
+        return False
+
+
+def start_menu_dir():
+    return os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs")
+
+
+def has_start_shortcut():
+    try:
+        return os.path.exists(os.path.join(start_menu_dir(), SHORTCUT_NAME))
     except Exception:
         return False
 
@@ -5762,7 +5773,7 @@ class App(PageTools):
         hm2.add_command(label="smartgong.kr 바로가기", command=lambda: webbrowser.open(HOME_URL))
         hm2.add_command(label="새 버전 확인 (있으면 자동 업데이트)", command=self.manual_update_check)
         hm2.add_separator()
-        hm2.add_command(label="바로가기 만들기 (바탕화면·작업표시줄)…", command=self.shortcut_menu_at_pointer)
+        hm2.add_command(label="바로가기 만들기 (바탕화면·작업표시줄·시작)…", command=self.shortcut_menu_at_pointer)
         hm2.add_command(label="정보 · 라이선스", command=self.show_about)
         hm2.add_separator()
         hm2.add_command(label=f"오류 · 개선 제안: {CONTACT_EMAIL}  (주소 복사)", command=self.copy_contact)
@@ -6727,6 +6738,7 @@ class App(PageTools):
             m = tk.Menu(self.root, tearoff=0)
             m.add_command(label="🖥 바탕화면에 바로가기 만들기", command=self.make_desktop_shortcut)
             m.add_command(label="📌 작업표시줄에 고정하기…", command=self.pin_taskbar)
+            m.add_command(label="🟦 시작 화면에 고정하기…", command=self.pin_start)
             try:
                 m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
             finally:
@@ -6741,6 +6753,7 @@ class App(PageTools):
                       command=self.make_desktop_shortcut, state="disabled" if desk else "normal")
         m.add_command(label="📌 작업표시줄에 고정하기…" + ("  (고정됨)" if task else ""),
                       command=self.pin_taskbar, state="disabled" if task else "normal")
+        m.add_command(label="🟦 시작 화면에 고정하기…", command=self.pin_start)
         b = self.sc_btn
         try:
             m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
@@ -6765,6 +6778,28 @@ class App(PageTools):
                                  "② [작업 표시줄에 고정] 클릭\n\n"
                                  "(시작 메뉴에도 넣어 두었습니다. 시작 메뉴에서 오른쪽 클릭 → [작업 표시줄에 고정]으로도 됩니다.)")
         self._watch_pin(40)
+
+    def pin_start(self):
+        """시작 메뉴에 등록하고, 시작 화면에 고정할 수 있게 그 바로가기를 탐색기에서 보여 줌"""
+        if sys.platform != "win32":
+            messagebox.showinfo(APP, "시작 화면 고정은 Windows에서만 됩니다.")
+            return
+        try:
+            make_shortcut(start_menu_dir())
+        except Exception as ex:
+            messagebox.showerror(APP, f"시작 메뉴에 바로가기를 만들 수 없습니다:\n{ex}")
+            return
+        lnk = os.path.join(start_menu_dir(), SHORTCUT_NAME)
+        try:
+            subprocess.Popen(["explorer", "/select,", lnk])
+        except Exception:
+            pass
+        self.status.set("시작 메뉴에 등록했습니다. 열린 폴더에서 '스마트PDF Editor'를 오른쪽 클릭 → [시작 화면에 고정] 을 눌러 주세요.")
+        messagebox.showinfo(APP, "시작 메뉴에 '스마트PDF Editor'를 등록했습니다.\n\n"
+                                 "시작 화면(시작 버튼) 고정은 Windows 보안 정책상 프로그램이 스스로 할 수 없어서, 한 번만 직접 해 주세요.\n\n"
+                                 "① 방금 열린 폴더에서 '스마트PDF Editor'를 마우스 오른쪽 클릭\n"
+                                 "② [시작 화면에 고정] 클릭 (Windows 11 은 [더 많은 옵션 표시] 안에 있을 수 있습니다)\n\n"
+                                 "(또는 시작 버튼 → 모든 앱에서 '스마트PDF Editor'를 오른쪽 클릭 → [시작 화면에 고정])")
 
     def _watch_pin(self, n):
         if is_pinned_to_taskbar():
