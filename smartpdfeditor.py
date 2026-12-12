@@ -252,7 +252,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.80"
+APP_VER = "1.0.81"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -10737,6 +10737,25 @@ def cleanup_update_file():
         pass
 
 
+_INSTANCE_MUTEX = None
+
+
+def _other_instance_may_exist():
+    """윈도우: 이름 있는 표시(뮤텍스)로 이미 실행 중인지 즉시 확인. 확인할 수 없으면 True"""
+    global _INSTANCE_MUTEX
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateMutexW.restype = ctypes.c_void_p
+        k.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        _INSTANCE_MUTEX = k.CreateMutexW(None, False, "smartgong.smartpdfeditor.running")
+        return ctypes.get_last_error() == 183    # ERROR_ALREADY_EXISTS
+    except Exception:
+        return True
+
+
 def main():
     args0 = sys.argv[1:]
     if "--apply-update" in args0:
@@ -10758,7 +10777,8 @@ def main():
     new_window = "--new" in args
     files = [os.path.abspath(a) for a in args if not a.startswith("--") and os.path.exists(a)]
     if not new_window and load_conf()["prefs"].get("external_open", "tab") == "tab":
-        if send_to_running(files):   # 이미 실행 중 → 그 창의 새 탭으로 열고 끝
+        # 다른 창이 없으면 바로 시작 (윈도우는 닫힌 포트에 접속을 시도하면 1초 가까이 걸려서, 먼저 표시를 확인)
+        if _other_instance_may_exist() and send_to_running(files):   # 이미 실행 중 → 그 창의 새 탭으로 열고 끝
             return
     root = tk.Tk()
     App(root, files, listen=not new_window)
