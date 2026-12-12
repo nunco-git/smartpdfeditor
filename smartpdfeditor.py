@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.85"
+APP_VER = "1.0.86"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4425,7 +4425,8 @@ class PageTools:
         pg_v = tk.IntVar(value=self.page_no + 1)
         split_v = tk.BooleanVar(value=True)
         ttk.Label(top, text="쪽").pack(side="left")
-        ttk.Spinbox(top, from_=1, to=len(self.doc), textvariable=pg_v, width=5).pack(side="left", padx=4)
+        pg_sp = ttk.Spinbox(top, from_=1, to=len(self.doc), textvariable=pg_v, width=5)
+        pg_sp.pack(side="left", padx=4)
         ttk.Checkbutton(top, text="칸 안에 이름·주소·연락처처럼 줄이 여러 개면 줄마다 나눔", variable=split_v).pack(side="left", padx=8)
         info = tk.StringVar()
         ttk.Label(dlg, textvariable=info, foreground="#555", padding=(10, 4)).pack(anchor="w")
@@ -4448,7 +4449,7 @@ class PageTools:
         ttk.Label(opt_f, text="(비우면 이름표와 같은 크기)", foreground="#777").pack(side="left", padx=(0, 10))
         ttk.Label(opt_f, text="색").pack(side="left")
         ttk.Combobox(opt_f, textvariable=col_v, values=list(PageTools.HF_COLORS), width=7, state="readonly").pack(side="left", padx=4)
-        st = {"fields": [], "vars": [], "p": 0}
+        st = {"fields": [], "vars": [], "p": 0, "mem": {}, "seen": -1, "job": None}
 
         def alive():
             if self.tab is not tab0 or not dlg.winfo_exists():
@@ -4467,17 +4468,25 @@ class PageTools:
             except Exception:
                 pass
 
-        def scan(_=None):
+        def scan(_=None, follow=False):
+            """follow=True: 화면의 PDF 쪽이 바뀐 것을 따라가는 경우 (화면을 다시 움직이지 않음)"""
             if not alive():
                 return
+            if st["fields"]:                              # 쪽을 떠나기 전에 적은 내용 기억 (돌아오면 다시 채워 줌)
+                st["mem"][st["p"]] = [v.get() for v in st["vars"]]
             for w in inner.winfo_children():
                 w.destroy()
-            try:
-                p = max(0, min(len(self.doc) - 1, int(pg_v.get()) - 1))
-            except (tk.TclError, ValueError):
+            if follow:
                 p = self.page_no
+                pg_v.set(p + 1)
+            else:
+                try:
+                    p = max(0, min(len(self.doc) - 1, int(pg_v.get()) - 1))
+                except (tk.TclError, ValueError):
+                    p = self.page_no
+                self.goto(p)
             st["p"] = p
-            self.goto(p)
+            st["seen"] = self.page_no
             try:
                 fields = self.detect_form_fields(p, split_v.get())
             except Exception as ex:
@@ -4500,7 +4509,12 @@ class PageTools:
                 ents.append(e)
             for i, e in enumerate(ents):
                 e.bind("<Return>", lambda ev, i=i: ents[(i + 1) % len(ents)].focus_set())
-            ents[0].focus_set()
+            old_vals = st["mem"].get(p)
+            if old_vals and len(old_vals) == len(st["vars"]):
+                for v, s in zip(st["vars"], old_vals):
+                    v.set(s)
+            if not follow:
+                ents[0].focus_set()
 
         def fill():
             if not alive():
@@ -4533,7 +4547,27 @@ class PageTools:
         ttk.Button(b, text="채우기", command=fill).pack(side="right", padx=4)
         ttk.Button(b, text="다시 찾기", command=scan).pack(side="left")
         dlg.bind("<Escape>", lambda e: (self.cv.delete("sel"), dlg.destroy()))
+        def later(*_):                                    # 쪽 번호를 바꾸면 잠시 뒤 바로 다시 찾음
+            try:
+                if int(pg_v.get()) - 1 == st["p"]:
+                    return
+            except (tk.TclError, ValueError):
+                return
+            if st["job"]:
+                dlg.after_cancel(st["job"])
+            st["job"] = dlg.after(350, scan)
+
+        def watch():                                      # PDF 화면의 쪽이 바뀌면 이 창도 그 쪽으로
+            if not alive():
+                return
+            if self.page_no != st["seen"] and self.page_no != st["p"] and dlg.focus_get() is not None:
+                scan(follow=True)
+            st["seen"] = self.page_no
+            dlg.after(400, watch)
+        pg_sp.configure(command=later)
+        pg_v.trace_add("write", later)
         dlg.after(50, scan)
+        dlg.after(600, watch)
         self._ff_dlg = dlg
         self._ff_scan = scan
         self._ff_st = st
