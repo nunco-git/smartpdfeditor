@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.94"
+APP_VER = "1.0.95"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4429,10 +4429,14 @@ class PageTools:
             r = fitz.Rect(f["rect"])
             if f.get("kind") == "check" and r.x0 - 1 <= pt.x <= r.x1 + 1 and r.y0 - 1 <= pt.y <= r.y1 + 1:
                 self.push_undo()
-                self.draw_check_mark(page, f.get("mark") or r)
+                if self.remove_check_mark(page, f.get("mark") or r):          # 이미 체크돼 있으면 해제
+                    msg = f"'{f['label']}' 체크를 해제했습니다. (Ctrl+Z 되돌리기)"
+                else:
+                    self.draw_check_mark(page, f.get("mark") or r)
+                    msg = f"'{f['label']}' 에 체크했습니다. 한 번 더 누르면 해제됩니다. (Ctrl+Z 되돌리기)"
                 st["cache"].pop(p, None)
                 self.cv.delete(f"ffbox{p}")
-                self._pt_finish([p], f"'{f['label']}' 에 체크했습니다. (Ctrl+Z 되돌리기)")
+                self._pt_finish([p], msg)
                 st["undo_n"] = len(self.undo)
                 return True
         hit = next((f for f in flds if f.get("kind") != "check" and pt in fitz.Rect(f["rect"])), None)
@@ -4882,8 +4886,25 @@ class PageTools:
         w, h = r.width, r.height
         pts = [fitz.Point(r.x0 + w * 0.15, r.y0 + h * 0.55), fitz.Point(r.x0 + w * 0.40, r.y0 + h * 0.85),
                fitz.Point(r.x0 + w * 1.05, r.y0 - h * 0.15)]
+        with unrotated(page):                      # 주석(꺾은선)으로 그려 두면 한 번 더 누를 때 지울 수 있음
+            a = page.add_polyline_annot(pts)
+            a.set_colors(stroke=(0, 0, 0))
+            a.set_border(width=max(1.0, min(2.0, w * 0.13)))
+            a.set_info(title="sp_check")
+            a.update()
+
+    def remove_check_mark(self, page, rect):
+        """체크칸 rect 안에 이 프로그램이 그린 √ 가 있으면 지우고 True"""
+        r = fitz.Rect(rect)
+        r = fitz.Rect(r.x0 - 4, r.y0 - 6, r.x1 + 4, r.y1 + 4)
+        done = False
         with unrotated(page):
-            page.draw_polyline(pts, color=(0, 0, 0), width=max(1.0, min(2.0, w * 0.13)), overlay=True)
+            for a in list(page.annots() or []):
+                ar = a.rect
+                if a.type[0] == getattr(fitz, "PDF_ANNOT_POLY_LINE", 7) and a.info.get("title") == "sp_check" and r.contains(fitz.Point((ar.x0 + ar.x1) / 2, (ar.y0 + ar.y1) / 2)):
+                    page.delete_annot(a)
+                    done = True
+        return done
 
 
 class App(PageTools):
