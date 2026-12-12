@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.91"
+APP_VER = "1.0.92"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -3573,7 +3573,7 @@ class PageTools:
             self.rect_hook = None
             self._rh = None
             self.cv.delete("sel")
-            self._ffm_stop()
+            self._ffm_close_entry(commit=False)
             try:
                 self.cv.configure(cursor="")
             except Exception:
@@ -4275,14 +4275,40 @@ class PageTools:
 
     # ───────── 신청서 바로 입력 (팝업 없이 PDF 위에서 직접) ─────────
     def form_inline_start(self):
-        """칸을 파란 테두리로 보여 주고, 칸을 클릭하면 그 자리에서 바로 입력 (Tab = 다음 칸, 체크칸은 클릭하면 √)"""
+        """✎ 수정 도구 + 신청서 칸 표시를 켬 (수정 도구에서는 입력할 수 있는 칸이 있는 쪽에 자동으로 칸이 보임)"""
         if not self._pt_need_doc():
             return
-        self.end_click_hook()
-        self._ffm = {"on": True, "cache": {}, "entry": None, "undo_n": len(self.undo)}
-        self.set_click_hook(self._ffm_click, "신청서 바로 입력: 파란 칸을 클릭해 입력하세요. (Enter/Tab = 다음 칸 · 체크칸은 클릭 · "
-                                             "표시 없는 빈 칸도 클릭하면 입력 · Esc = 끝내기)")
-        self._ffm_tick()
+        self.conf["prefs"]["form_boxes"] = True
+        try:
+            self.form_boxes_var.set(True)
+        except Exception:
+            pass
+        self.pick_tool("edit")
+        self.status.set("✎ 수정: 파란 칸 클릭 = 그 자리에 바로 입력(Enter/Tab = 다음 칸) · 주황 칸 클릭 = 체크 · 글자 클릭 = 고치기 · 끌기 = 범위 지정 입력")
+
+    def toggle_form_boxes(self):
+        on = bool(self.form_boxes_var.get())
+        self.conf["prefs"]["form_boxes"] = on
+        if not on:
+            self._ffm_close_entry(commit=False)
+            self.cv.delete("ffbox")
+        self.status.set("신청서 칸 표시를 " + ("켰습니다. 입력할 칸이 있는 쪽에 파란 칸이 나타납니다." if on else "껐습니다. (글자수정은 그대로 동작)"))
+
+    def _ffm_state(self):
+        st = getattr(self, "_ffm", None)
+        if not st:
+            st = self._ffm = {"on": True, "cache": {}, "entry": None, "undo_n": 0, "key": None, "job": None}
+        return st
+
+    def _ffm_active(self):
+        return bool(self.doc and self.app_mode.get() == "edit" and self.mode.get() == "edit"
+                    and not getattr(self, "click_hook", None) and not getattr(self, "rect_hook", None)
+                    and self.conf["prefs"].get("form_boxes", True))
+
+    def _ffm_page_fields(self, p):
+        """입력칸이 2개 이상 있는 쪽만 '신청서 쪽'으로 봄 (아니면 빈 목록 → 글자수정만 동작)"""
+        fl = self._ffm_fields(p)
+        return fl if len(fl) >= 2 else []
 
     def _ffm_fields(self, p):
         st = self._ffm
@@ -4294,28 +4320,60 @@ class PageTools:
         return st["cache"][p]
 
     def _ffm_tick(self):
-        st = getattr(self, "_ffm", None)
-        if not st or not st["on"] or not self.doc:
-            return
+        st = self._ffm_state()
+        st["job"] = None
         try:
-            if len(self.undo) != st["undo_n"]:             # 되돌리기·다시 하기 등으로 내용이 바뀌면 다시 찾음
-                st["undo_n"] = len(self.undo)
-                st["cache"].clear()
-                self.cv.delete("ffbox")
-            for p in list(self.imgs):
-                if p in self.slots and not self.cv.find_withtag(f"ffbox{p}"):
-                    for f in self._ffm_fields(p):
-                        x0, y0, x1, y1 = self.page_to_canvas_rect(p, f["rect"])
-                        if f.get("kind") == "check":
-                            self.cv.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#f08c00", width=2, tags=("ffbox", f"ffbox{p}"))
-                        else:
-                            self.cv.create_rectangle(x0, y0, x1, y1, outline="#2b6cb0", width=1, dash=(3, 2), fill="#cfe3ff",
-                                                     stipple="gray25", tags=("ffbox", f"ffbox{p}"))
-                    if not self.cv.find_withtag(f"ffbox{p}"):
-                        self.cv.create_line(0, 0, 0, 0, tags=("ffbox", f"ffbox{p}"))     # 칸이 없는 쪽도 '그렸음' 표시
+            if self.doc and self._ffm_active():
+                key = (id(self.doc), round(self.zoom, 3))
+                if st["key"] != key or len(self.undo) != st["undo_n"]:   # 파일·배율이 바뀌거나 되돌리기 등으로 내용이 바뀌면 다시 찾음
+                    st["key"] = key
+                    st["undo_n"] = len(self.undo)
+                    st["cache"].clear()
+                    self.cv.delete("ffbox")
+                for p in list(self.imgs):
+                    if p in self.slots and not self.cv.find_withtag(f"ffbox{p}"):
+                        for f in self._ffm_page_fields(p):
+                            x0, y0, x1, y1 = self.page_to_canvas_rect(p, f["rect"])
+                            if f.get("kind") == "check":
+                                self.cv.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#f08c00", width=2, tags=("ffbox", f"ffbox{p}"))
+                            else:
+                                self.cv.create_rectangle(x0, y0, x1, y1, outline="#2b6cb0", width=1, dash=(3, 2), fill="#cfe3ff",
+                                                         stipple="gray25", tags=("ffbox", f"ffbox{p}"))
+                        if not self.cv.find_withtag(f"ffbox{p}"):
+                            self.cv.create_line(0, 0, 0, 0, tags=("ffbox", f"ffbox{p}"))     # 칸이 없는 쪽도 '그렸음' 표시
+            else:
+                if self.cv.find_withtag("ffbox"):
+                    self.cv.delete("ffbox")
+                if st.get("entry"):
+                    self._ffm_close_entry(commit=False)
         except tk.TclError:
             pass
-        self.root.after(500, self._ffm_tick)
+        st["job"] = self.root.after(500, self._ffm_tick)
+
+    def _ffm_try(self, p, pt):
+        """수정 도구에서 클릭: 신청서 칸(체크칸/입력칸)이면 바로 입력 처리하고 True"""
+        if not self._ffm_active():
+            return False
+        st = self._ffm_state()
+        flds = self._ffm_page_fields(p)
+        if not flds:
+            return False
+        page = self.doc[p]
+        for f in flds:
+            r = fitz.Rect(f["rect"])
+            if f.get("kind") == "check" and r.x0 - 3 <= pt.x <= r.x1 + 3 and r.y0 - 3 <= pt.y <= r.y1 + 3:
+                self.push_undo()
+                self.draw_check_mark(page, r)
+                st["cache"].pop(p, None)
+                self.cv.delete(f"ffbox{p}")
+                self._pt_finish([p], f"'{f['label']}' 에 체크했습니다. (Ctrl+Z 되돌리기)")
+                st["undo_n"] = len(self.undo)
+                return True
+        hit = next((f for f in flds if f.get("kind") != "check" and pt in fitz.Rect(f["rect"])), None)
+        if hit is None:
+            return False
+        self._ffm_open_entry(p, hit)
+        return True
 
     def _ffm_close_entry(self, commit=True):
         st = getattr(self, "_ffm", None)
@@ -4333,36 +4391,8 @@ class PageTools:
             except tk.TclError:
                 pass
 
-    def _ffm_click(self, p, pt):
-        st = self._ffm
-        self._ffm_close_entry(commit=True)
-        page = self.doc[p]
-        flds = self._ffm_fields(p)
-        for f in flds:
-            if f.get("kind") == "check" and fitz.Rect(f["rect"]).x0 - 3 <= pt.x <= f["rect"].x1 + 3 and f["rect"].y0 - 3 <= pt.y <= f["rect"].y1 + 3:
-                self.push_undo()
-                self.draw_check_mark(page, f["rect"])
-                st["cache"].pop(p, None)
-                self.cv.delete(f"ffbox{p}")
-                self._pt_finish([p], f"'{f['label']}' 에 체크했습니다. (Ctrl+Z 되돌리기)")
-                st["undo_n"] = len(self.undo)
-                return
-        hit = next((f for f in flds if f.get("kind") != "check" and pt in fitz.Rect(f["rect"])), None)
-        if hit is None:                                   # 못 찾은 빈 칸도 클릭하면 그 칸에 입력
-            cell = self.cell_rect_at(page, pt, lenient=True)
-            if cell is not None:
-                inner = fitz.Rect(cell.x0 + 1, cell.y0 + 1, cell.x1 - 1, cell.y1 - 1)
-                with unrotated(page):
-                    blank = not page.get_text("text", clip=inner).strip()
-                if blank:
-                    hit = {"label": "", "rect": cell, "size": 11}
-        if hit is None:
-            self.status.set("입력칸이 아닙니다. 파란 칸이나 빈 칸을 클릭하세요. (범위를 끌어서 쓰려면 ✎ 수정 도구)")
-            return
-        self._ffm_open_entry(p, hit)
-
     def _ffm_open_entry(self, p, f):
-        st = self._ffm
+        st = self._ffm_state()
         x0, y0, x1, y1 = self.page_to_canvas_rect(p, f["rect"])
         px = max(9, min(26, int(round(max(8.0, min(14.0, f["size"])) * self.zoom))))
         ent = tk.Entry(self.cv, font=("맑은 고딕", -px), relief="solid", bd=1, bg="#fffde7", fg="#000000",
@@ -4395,7 +4425,7 @@ class PageTools:
                 except Exception as ex:
                     messagebox.showerror(APP, f"입력 실패:\n{ex}")
             if go_next:
-                fl = [g for g in self._ffm_fields(p) if g.get("kind") != "check"]
+                fl = [g for g in self._ffm_page_fields(p) if g.get("kind") != "check"]
                 after = [g for g in fl if (round(g["rect"].y0 / 4), g["rect"].x0) > (round(f["rect"].y0 / 4), f["rect"].x0)
                          and not (g["rect"] & f["rect"]).get_area() > 0.5 * g["rect"].get_area()]
                 if after:
@@ -5358,10 +5388,14 @@ class App(PageTools):
             rb.pack(side="left", padx=0)
             Tooltip(rb, tips[k])
             self.tool_rbs[k] = rb
-        fb = ttk.Button(self.toolbtns, text="신청서", style="Toolbutton", compound="image", command=self.form_inline_start)
+        self.form_boxes_var = tk.BooleanVar(value=bool(self.conf["prefs"].get("form_boxes", True)))
+        fb = ttk.Checkbutton(self.toolbtns, text="신청서", style="Toolbutton", compound="image",
+                             variable=self.form_boxes_var, command=self.toggle_form_boxes)
         self.set_icon(fb, "t_form", "top")
         fb.pack(side="left", padx=(0, 0), after=self.tool_rbs["edit"])         # ✎ 글자수정 바로 옆
-        Tooltip(fb, "신청서 바로 입력 — 입력칸(파란 칸)을 클릭해 PDF에 바로 쓰기 · Tab = 다음 칸 · 체크칸은 클릭 · 빈 칸도 클릭하면 입력 (Esc)")
+        Tooltip(fb, "신청서 칸 표시 켜기/끄기 — 켜 두면 ✎ 수정 도구에서 입력할 칸이 있는 쪽에 파란 칸이 나타나 "
+                    "클릭하면 그 자리에 바로 입력(Tab = 다음 칸, 주황 칸 = 체크). 칸이 없는 쪽은 기존 글자수정 그대로")
+        self.root.after(800, self._ffm_tick)
         # 도구 옵션(펼침메뉴 등)은 이 바로가기 왼쪽에 보임: 병합 · 용량 줄이기 · 문서(워드·엑셀·한글) 변환 · 그림 변환
         self.quick = ttk.Frame(self.toolarea)
         ttk.Separator(self.quick, orient="vertical").pack(side="left", fill="y", padx=3)
@@ -7912,7 +7946,7 @@ class App(PageTools):
             self.app_mode.set("edit")
             self.set_app_mode()
             return
-        tips = {"edit": "글자를 클릭하면 수정 · 빈 칸을 클릭하거나 끌어서 범위를 정하면 그 칸에 글자를 넣습니다. (Ctrl+클릭 = 칸 안 글자의 정렬까지 수정)",
+        tips = {"edit": "글자를 클릭하면 수정 · 빈 칸을 클릭하거나 끌어서 범위를 정하면 그 칸에 글자를 넣습니다. 신청서 쪽은 파란 칸 클릭 = 바로 입력, 주황 칸 = 체크. (Ctrl+클릭 = 칸 안 글자의 정렬까지 수정)",
                 "mark": "글자를 클릭하거나 영역을 끌어서 색칠합니다.",
                 "hide": "글자를 클릭하거나 영역을 끌어서 감춥니다. (아래 내용은 실제로 지워집니다)",
                 "shape": "끌어서 도형을 그립니다. (Shift: 정사각형·정원·45° 선)",
@@ -7979,6 +8013,7 @@ class App(PageTools):
         self.cv.configure(cursor=("xterm" if it else "") if mode == "edit" else "crosshair")
 
     def on_press(self, e):
+        self._ffm_close_entry(commit=True)       # 입력 중이던 칸은 적용
         self.cv.focus_set()
         hit = self.rot_button_at(e)
         if hit:                                  # 쪽 오른쪽 위 회전 버튼
@@ -8211,6 +8246,8 @@ class App(PageTools):
             it = self.hit_pt(p, pt)
             ctrl = bool(getattr(e, "state", 0) & 0x4)
             rec = self.cell_record_at(p, pt)
+            if not rec and not ctrl and not (getattr(e, "state", 0) & 0x1) and self._ffm_try(p, pt):
+                return                                                 # 신청서 칸: 그 자리에서 바로 입력/체크
             if it and rec and not (getattr(e, "state", 0) & 0x1):      # 칸에 넣었던 글자 → 내용·정렬 고치기 창
                 self.cell_input(p, rect=rec[0], pt=pt, defaults=rec[1])
             elif it and ctrl:                                          # Ctrl+클릭: 칸 안 글자를 정렬까지 고침
