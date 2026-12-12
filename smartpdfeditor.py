@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.93"
+APP_VER = "1.0.94"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -4311,13 +4311,79 @@ class PageTools:
         return fl if len(fl) >= 2 else []
 
     def _ffm_fields(self, p):
-        st = self._ffm
+        st = self._ffm_state()
         if p not in st["cache"]:
             try:
-                st["cache"][p] = self.detect_form_fields(p, False)
+                fl = self.detect_form_fields(p, False)
             except Exception:
-                st["cache"][p] = []
+                fl = []
+            ov = self.__dict__.setdefault("ffm_over", {}).get(self.path, {})
+            res = []
+            for f in fl:                                   # 사용자가 고쳐 둔 칸(해제·종류 바꾸기) 반영
+                mode = ov.get(self._ffm_key(p, f))
+                if mode == "hide":
+                    continue
+                if mode == "text" and f.get("kind") == "check":
+                    f = {"label": f["label"], "rect": f["rect"], "size": f.get("size", 10)}
+                elif mode == "check" and f.get("kind") != "check":
+                    r = fitz.Rect(f["rect"])
+                    s = max(8.0, min(14.0, min(r.width, r.height) * 0.7))
+                    cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+                    f = {"kind": "check", "label": f["label"] or "체크", "rect": r, "size": 10,
+                         "mark": fitz.Rect(cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2)}
+                res.append(f)
+            st["cache"][p] = res
         return st["cache"][p]
+
+    @staticmethod
+    def _ffm_key(p, f):
+        return (p, round(f["rect"].x0), round(f["rect"].y0))
+
+    def _ffm_set_over(self, p, f, mode):
+        """mode: 'hide' 칸 해제 · 'text' 글자 입력칸으로 · 'check' 체크칸으로 · None 되돌림"""
+        ov = self.__dict__.setdefault("ffm_over", {}).setdefault(self.path, {})
+        if mode is None:
+            ov.pop(self._ffm_key(p, f), None)
+        else:
+            ov[self._ffm_key(p, f)] = mode
+        self._ffm_refresh()
+
+    def _ffm_refresh(self):
+        st = self._ffm_state()
+        st["cache"].clear()
+        self.cv.delete("ffbox")
+
+    def _ffm_context(self, m, p, pt):
+        """오른쪽 단추 메뉴 맨 위에 '이 칸 해제' 같은 항목을 넣음 (넣었으면 True)"""
+        if p is None or not self._ffm_active():
+            return False
+        flds = self._ffm_page_fields(p)
+        ov = self.__dict__.get("ffm_over", {}).get(self.path, {})
+        n_over = sum(1 for k in ov if k[0] == p)
+        hit = None
+        for f in flds:
+            r = fitz.Rect(f["rect"])
+            pad = 1 if f.get("kind") == "check" else 0
+            if r.x0 - pad <= pt.x <= r.x1 + pad and r.y0 - pad <= pt.y <= r.y1 + pad:
+                hit = f
+                break
+        if hit is None and not n_over:
+            return False
+        if hit is not None:
+            if hit.get("kind") == "check":
+                m.add_command(label="이 체크칸 해제 (체크칸이 아님)", command=lambda: self._ffm_set_over(p, hit, "hide"))
+                if fitz.Rect(hit["rect"]).width >= 20:
+                    m.add_command(label="이 칸을 글자 입력칸으로 바꾸기", command=lambda: self._ffm_set_over(p, hit, "text"))
+                m.add_command(label="이 쪽 체크칸 모두 해제",
+                              command=lambda: [self._ffm_set_over(p, g, "hide") for g in flds if g.get("kind") == "check"])
+            else:
+                m.add_command(label="이 입력칸 해제 (입력칸이 아님)", command=lambda: self._ffm_set_over(p, hit, "hide"))
+                m.add_command(label="이 칸을 체크칸으로 바꾸기", command=lambda: self._ffm_set_over(p, hit, "check"))
+        if n_over:
+            m.add_command(label="이 쪽에서 해제·변경한 칸 모두 되살리기",
+                          command=lambda: [ov.pop(k) for k in [k for k in ov if k[0] == p]] and self._ffm_refresh())
+        m.add_separator()
+        return True
 
     def _ffm_tick(self):
         st = self._ffm_state()
@@ -8497,6 +8563,11 @@ class App(PageTools):
             self.page_no = p
             self.update_page_label()
         m = tk.Menu(self.root, tearoff=0)
+        if p is not None:
+            try:
+                self._ffm_context(m, p, self.canvas_to_page(p, cx, cy))
+            except Exception:
+                pass
         if self.sel:
             m.add_command(label="복사", accelerator="Ctrl+C", command=self.copy_selection)
             m.add_command(label="선택한 글자로 북마크 추가", accelerator="Ctrl+B", command=self.add_bookmark_now)
