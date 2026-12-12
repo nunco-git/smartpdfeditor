@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.07"
+APP_VER = "1.1.08"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -417,7 +417,7 @@ HELP_SECTIONS = [
         "'서명·(인)·날인'이 적힌 칸은 보라색 ✍ 로 표시되고, 누르면 서명판이 열립니다. 다른 곳은 [✍ 서명] 단추(수정 도구 옆) 후 칸을 클릭·끌기, 또는 오른쪽 클릭 → [여기에 서명하기].",
         "마우스·펜·터치로 쓰고 [✔ 서명 넣기]를 누르면 칸에 꼭 맞게 들어갑니다. 펜(붓펜·볼펜·만년필·무작위) · 굵기 · 🎲 다른 느낌 · 쓴 그대로 · ↶ 한 획 지우기 · 미리보기.",
         "📱 휴대폰으로 서명: 서명판의 [📱 휴대폰으로 서명]을 누르면 QR 이 뜹니다. 폰 카메라로 찍어 나온 화면에 손가락·펜으로 쓰고 [PC로 보내기]를 누르면 PC 서명판에 들어오고, 펜·굵기를 다시 골라 [서명 넣기]를 누르면 됩니다. (PC와 폰이 같은 네트워크일 필요는 없고 인터넷만 되면 됩니다. 서명은 전달 후 서버에서 바로 지워집니다)",
-        "🔴 도장 이미지: 저장된 도장·서명이나 사진 파일을 같은 판에서 쓸 수 있고, [이 서명을 저장해 두기]를 켜면 목록에 보관됩니다. 서명은 PDF에 그림으로 들어가며 Ctrl+Z 로 되돌립니다.",
+        "🔴 저장된 서명·도장 불러오기: 저장해 둔 서명이나 사진 파일을 같은 판에서 쓸 수 있습니다. 서명을 쓴 뒤 [💾 이 서명 저장]을 누르면 목록에 보관되고, 다른 PDF에서도 불러 쓸 수 있습니다. 서명은 PDF에 그림으로 들어가며 Ctrl+Z 로 되돌립니다.",
         ("소", "색칠 — 형광펜"),
         "글자를 클릭하거나 영역을 끌어서 칠합니다.",
         "색: 빠른 색 4가지 · [색상표 ▾] 24가지 · '다른 색 직접 고르기'",
@@ -3937,10 +3937,15 @@ class PageTools:
                         use(self._pt_png(fp, white_transparent=True))
                     except Exception as ex:
                         messagebox.showwarning(APP, f"그림을 읽지 못했습니다.\n{ex}", parent=dlg)
-            for fn in fs[:15]:
-                m.add_command(label="저장된 것: " + os.path.splitext(fn)[0], command=lambda f=fn: load(f))
+            for fn in sorted(fs, reverse=True)[:25]:                      # 최근 것부터
+                nm = os.path.splitext(fn)[0]
+                if nm.startswith("서명_") and len(nm) >= 15:
+                    nm = "서명 " + nm[3:7] + "-" + nm[7:9] + "-" + nm[9:11] + " " + nm[12:14] + ":" + nm[14:16]
+                m.add_command(label="저장된 것: " + nm, command=lambda f=fn: load(f))
             if fs:
                 m.add_separator()
+            else:
+                m.add_command(label="(저장된 서명이 없습니다 — 서명 후 [💾 이 서명 저장]을 누르세요)", state="disabled")
             m.add_command(label="이미지 파일에서 (도장 사진 등)...", command=from_file)
             m.tk_popup(dlg.winfo_pointerx(), dlg.winfo_pointery())
 
@@ -3967,24 +3972,44 @@ class PageTools:
         ttk.Button(bt, text="📱 휴대폰으로 서명", command=phone).pack(side="left", padx=(0, 6))
         ttk.Button(bt, text="↶ 한 획 지우기", command=undo).pack(side="left")
         ttk.Button(bt, text="다시 쓰기", command=clear).pack(side="left", padx=4)
-        ttk.Button(bt, text="🔴 도장 이미지", command=pick_stamp).pack(side="left")
-        ttk.Checkbutton(bt, text="이 서명을 저장해 두기 (도장·서명 목록)", variable=save_v).pack(side="left", padx=10)
+        ttk.Button(bt, text="🔴 저장된 서명·도장 불러오기", command=pick_stamp).pack(side="left")
+        ttk.Button(bt, text="💾 이 서명 저장", command=lambda: save_now()).pack(side="left", padx=(6, 0))
+        ttk.Checkbutton(bt, text="넣을 때 같이 저장", variable=save_v).pack(side="left", padx=10)
 
-        def ok():
+        def cur_png():
             refresh()
             png = st["png"]
-            if png and not st["stamp"] and st["strokes"]:                 # 넣을 때는 고해상도로 다시 그림
+            if png and not st["stamp"] and st["strokes"]:                 # 고해상도로 다시 그림
                 png = self.sig_render(st["strokes"], PENS[pen_v.get()], WK[w_v.get()], st["seed"], raw_v.get(), scale=4.0)
+            return png
+
+        def save_png(png):
+            """저장된 서명 목록(stamps 폴더)에 추가. 성공하면 True"""
+            try:
+                fn = "서명_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + ".png"
+                with open(os.path.join(self.stamp_dir(), fn), "wb") as f:
+                    f.write(png)
+                return True
+            except OSError as ex:
+                messagebox.showwarning(APP, f"서명을 저장하지 못했습니다.\n{ex}", parent=dlg)
+                return False
+
+        def save_now():
+            png = cur_png()
+            if not png:
+                messagebox.showinfo(APP, "저장할 서명을 먼저 써 주세요.", parent=dlg)
+                return
+            if save_png(png):
+                messagebox.showinfo(APP, f"서명을 저장했습니다. (저장된 서명 {len(self.stamp_files())}개)\n다음부터 [🔴 저장된 서명·도장 불러오기]에서 불러올 수 있습니다.", parent=dlg)
+                save_v.set(False)
+
+        def ok():
+            png = cur_png()
             if not png:
                 messagebox.showinfo(APP, "서명을 먼저 써 주세요.", parent=dlg)
                 return
             if save_v.get():
-                try:
-                    fn = "서명_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + ".png"
-                    with open(os.path.join(self.stamp_dir(), fn), "wb") as f:
-                        f.write(png)
-                except OSError:
-                    pass
+                save_png(png)
             dlg.destroy()
             if on_apply:
                 on_apply(png)
@@ -8667,7 +8692,7 @@ class App(PageTools):
         "    다른 곳은 도구 옆 [✍ 서명] 단추 → 칸 클릭(또는 끌기), 또는 오른쪽 클릭 → '여기에 서명하기'\n"
         "    서명판의 점선 = 서명 칸 크기 그대로 — 점선 밖으로는 써지지 않고, 칸 밖으로 넘치지 않습니다.\n"
         "    마우스·펜·터치로 쓰고 [서명 넣기] — 펜(붓펜·볼펜·만년필)·굵기·🎲 다른 느낌·쓴 그대로 선택,\n"
-        "    🔴 도장 이미지(사진·저장된 도장) 사용, '이 서명을 저장해 두기'로 다음에 불러 쓰기\n"
+        "    💾 이 서명 저장 → 다른 PDF에서도 [🔴 저장된 서명·도장 불러오기]로 사용\n"
         "    📱 휴대폰으로 서명: QR 을 폰 카메라로 찍어 손가락·펜으로 쓰고 [PC로 보내기] → 서명판에 들어옴\n"
         "\n"
         "⑥ 넣은 글자 다시 고치기\n"
