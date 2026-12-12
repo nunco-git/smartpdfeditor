@@ -253,7 +253,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.0.82"
+APP_VER = "1.0.83"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -10576,9 +10576,20 @@ class App(PageTools):
         self._run_job("글자 인식 중", lambda pr: pdfconv.make_searchable(data, out, 300, pr), done)
 
     def find_replace(self):
+        """찾아 바꾸기: [다음 찾기]로 찾은 곳을 화면에 표시하고 하나씩 [바꾸기]/[건너뛰기]/[직접 수정], 또는 [모두 바꾸기]"""
         if not self.doc:
             return
+        old_dlg = getattr(self, "_fr_dlg", None)
+        try:
+            if old_dlg is not None and old_dlg.winfo_exists():
+                old_dlg.deiconify()
+                old_dlg.lift()
+                return
+        except tk.TclError:
+            pass
+        tab0 = self.tab
         dlg = Popup(self.root)
+        self._fr_dlg = dlg
         dlg.title("찾아 바꾸기")
         dlg.transient(self.root)
         frm = ttk.Frame(dlg, padding=10)
@@ -10587,40 +10598,129 @@ class App(PageTools):
         ttk.Label(frm, text="바꿀 글자").grid(row=1, column=0, sticky="w", pady=4)
         fv, rv = tk.StringVar(), tk.StringVar()
         fe = ttk.Entry(frm, textvariable=fv, width=40)
-        fe.grid(row=0, column=1)
-        ttk.Entry(frm, textvariable=rv, width=40).grid(row=1, column=1, pady=4)
+        fe.grid(row=0, column=1, columnspan=2)
+        re_ = ttk.Entry(frm, textvariable=rv, width=40)
+        re_.grid(row=1, column=1, columnspan=2, pady=4)
         scope = tk.StringVar(value="all")
         sf = ttk.Frame(frm)
-        sf.grid(row=2, column=1, sticky="w")
+        sf.grid(row=2, column=1, columnspan=2, sticky="w")
         ttk.Radiobutton(sf, text="전체 페이지", value="all", variable=scope).pack(side="left")
         ttk.Radiobutton(sf, text="현재 페이지", value="cur", variable=scope).pack(side="left", padx=8)
+        info = tk.StringVar(value="[다음 찾기]를 누르면 찾은 곳이 화면에 파랗게 표시됩니다.")
+        ttk.Label(frm, textvariable=info, foreground="#555", wraplength=380, justify="left").grid(
+            row=3, column=0, columnspan=3, sticky="w", pady=(6, 2))
         fe.focus_set()
+        st = {"key": None, "cur": None}      # key: 마지막으로 본 위치 (쪽, y, x) · cur: 지금 표시 중인 (쪽, 영역)
 
-        def run(_=None):
+        def alive():
+            if self.tab is not tab0 or not dlg.winfo_exists():
+                try:
+                    dlg.destroy()
+                except tk.TclError:
+                    pass
+                return False
+            return True
+
+        def hits_all():
+            old = fv.get()
+            if not old:
+                return []
+            pages = range(len(self.doc)) if scope.get() == "all" else [self.page_no]
+            out = []
+            for pn in pages:
+                with unrotated(self.doc[pn]):
+                    hs = self.doc[pn].search_for(old)
+                for h in hs:
+                    out.append(((pn, round(h.y0, 1), round(h.x0, 1)), pn, fitz.Rect(h)))
+            out.sort(key=lambda x: x[0])
+            return out
+
+        def edit_for(pn, h, new):
+            page = self.doc[pn]
+            with unrotated(page):
+                spans = [s for b in page.get_text("dict")["blocks"] if b.get("type") == 0
+                         for l in b["lines"] for s in l["spans"]]
+            c = fitz.Point((h.x0 + h.x1) / 2, (h.y0 + h.y1) / 2)
+            sp = next((s for s in spans if c in fitz.Rect(s["bbox"])), None)
+            if not sp:
+                return None
+            bold = bool(sp["flags"] & 16) or "bold" in sp["font"].lower()
+            return (h, fitz.Point(h.x0, sp["origin"][1]), sp["size"], sp["color"], bold, new, sp["font"])
+
+        def find_next(_=None):
+            if not alive():
+                return
+            old = fv.get()
+            if not old:
+                info.set("찾을 글자를 입력해 주세요.")
+                return
+            hs = hits_all()
+            if not hs:
+                st["cur"] = None
+                info.set("찾는 글자가 없습니다.")
+                return
+            k = st["key"]
+            nxt = next((i for i, h in enumerate(hs) if k is None or h[0] > k), None)
+            wrapped = nxt is None
+            if wrapped:
+                nxt = 0
+            key, pn, rect = hs[nxt]
+            st["key"], st["cur"] = key, (pn, rect)
+            self.show_hit(pn, rect, old)
+            info.set(f"{nxt + 1} / {len(hs)}곳  ·  {pn + 1}쪽" + ("   (끝까지 봐서 처음으로 돌아왔습니다)" if wrapped else ""))
+
+        def replace_one():
+            if not alive():
+                return
+            if st["cur"] is None:
+                find_next()
+                return
+            pn, rect = st["cur"]
+            new = rv.get()
+            try:
+                ed = edit_for(pn, rect, new)
+                if ed is None:
+                    info.set("이 곳은 바꿀 수 없어 건너뜁니다.")
+                else:
+                    self.push_undo()
+                    self.apply_edits(self.doc[pn], [ed])
+                    self.dirty = True
+                    self.refresh_pages([pn])
+                    self.status.set("1곳을 바꿨습니다. (Ctrl+Z 되돌리기)")
+            except Exception as ex:
+                messagebox.showerror(APP, f"바꾸기 실패:\n{ex}", parent=dlg)
+                return
+            st["cur"] = None
+            find_next()
+
+        def edit_here():
+            """찾은 곳이 든 글자를 글자수정 창으로 열어 직접 고침"""
+            if not alive():
+                return
+            if st["cur"] is None:
+                find_next()
+                return
+            pn, rect = st["cur"]
+            c = fitz.Point((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2)
+            it = self.hit_pt(pn, c)
+            if it is None:
+                info.set("이 곳은 글자수정으로 열 수 없습니다.")
+                return
+            self.edit_dialog(it, pn)
+            st["cur"] = None
+
+        def replace_all(_=None):
+            if not alive():
+                return
             old, new = fv.get(), rv.get()
             if not old:
                 return
-            pages = range(len(self.doc)) if scope.get() == "all" else [self.page_no]
+            hs = hits_all()
             plan = {}
-            for pn in pages:
-                page = self.doc[pn]
-                with unrotated(page):
-                    hits = page.search_for(old)
-                    spans = [s for b in page.get_text("dict")["blocks"] if b.get("type") == 0
-                             for l in b["lines"] for s in l["spans"]] if hits else []
-                if not hits:
-                    continue
-                edits = []
-                for h in hits:
-                    c = fitz.Point((h.x0 + h.x1) / 2, (h.y0 + h.y1) / 2)
-                    sp = next((s for s in spans if c in fitz.Rect(s["bbox"])), None)
-                    if not sp:
-                        continue
-                    bold = bool(sp["flags"] & 16) or "bold" in sp["font"].lower()
-                    origin = fitz.Point(h.x0, sp["origin"][1])
-                    edits.append((h, origin, sp["size"], sp["color"], bold, new, sp["font"]))
-                if edits:
-                    plan[pn] = edits
+            for _key, pn, h in hs:
+                ed = edit_for(pn, h, new)
+                if ed:
+                    plan.setdefault(pn, []).append(ed)
             total = sum(len(v) for v in plan.values())
             if not total:
                 messagebox.showinfo(APP, "찾는 글자가 없습니다.", parent=dlg)
@@ -10632,14 +10732,28 @@ class App(PageTools):
                 for pn, edits in plan.items():
                     self.apply_edits(self.doc[pn], edits)
                 self.dirty = True
-                dlg.destroy()
                 self.refresh_pages(list(plan))
-                self.status.set(f"{total}곳을 바꿨습니다.")
+                st["key"], st["cur"] = None, None
+                info.set(f"{total}곳을 모두 바꿨습니다.")
+                self.status.set(f"{total}곳을 바꿨습니다. (Ctrl+Z 되돌리기)")
             except Exception as ex:
                 messagebox.showerror(APP, f"바꾸기 실패:\n{ex}", parent=dlg)
 
-        ttk.Button(frm, text="모두 바꾸기", command=run).grid(row=3, column=1, sticky="e", pady=(8, 0))
-        dlg.bind("<Return>", run)
+        def reset(*_):
+            st["key"], st["cur"] = None, None
+        fv.trace_add("write", reset)
+        scope.trace_add("write", reset)
+
+        bf = ttk.Frame(frm)
+        bf.grid(row=4, column=0, columnspan=3, sticky="e", pady=(8, 0))
+        ttk.Button(bf, text="다음 찾기", command=find_next).pack(side="left", padx=2)
+        ttk.Button(bf, text="바꾸기", command=replace_one).pack(side="left", padx=2)
+        ttk.Button(bf, text="건너뛰기", command=find_next).pack(side="left", padx=2)
+        ttk.Button(bf, text="직접 수정", command=edit_here).pack(side="left", padx=2)
+        ttk.Button(bf, text="모두 바꾸기", command=replace_all).pack(side="left", padx=(10, 2))
+        ttk.Button(bf, text="닫기", command=dlg.destroy).pack(side="left", padx=2)
+        fe.bind("<Return>", find_next)
+        re_.bind("<Return>", lambda e: replace_one())
         dlg.bind("<Escape>", lambda e: dlg.destroy())
 
 
