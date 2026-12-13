@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.12"
+APP_VER = "1.1.13"
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -414,7 +414,7 @@ HELP_SECTIONS = [
         "잘못 인식된 칸은 오른쪽 단추 → [이 칸 해제] · [체크칸↔글자 입력칸 바꾸기] · [이 쪽에서 해제·변경한 칸 되살리기]. (파일을 열어 둔 동안 유지)",
         "스캔한(그림으로 된) 쪽은 칸을 자동으로 찾지 못하므로 범위를 끌어서 입력하세요. (칸이 없는 쪽은 예전처럼 팝업창으로 입력)",
         ("소", "수정 — 손글씨 서명"),
-        "'서명·(인)·날인'이 적힌 칸은 보라색 ✍ 로 표시되고, 누르면 서명판이 열립니다. 다른 곳은 [✍ 서명] 단추(수정 도구 옆) 후 칸을 클릭·끌기, 또는 오른쪽 클릭 → [여기에 서명하기].",
+        "'서명·(인)·날인'이 적힌 칸은 보라색 ✍ 로 표시되고, 누르면 안내 창이 뜹니다. [네모 칸 만들기]를 누르고 서명을 넣고 싶은 곳을 끌어서 네모 칸을 만든 뒤 서명하세요. 서명은 그 칸 크기에 맞춰 들어가므로 칸은 가능한 한 크게 만드세요. ([이 칸 그대로 서명]도 가능, '다시 보지 않기'로 안내 끄기) 다른 곳은 [✍ 서명] 단추(수정 도구 옆) 또는 오른쪽 클릭 → [여기에 서명하기].",
         "마우스·펜·터치로 쓰고 [✔ 서명 넣기]를 누르면 칸에 꼭 맞게 들어갑니다. 펜(붓펜·볼펜·만년필·무작위) · 굵기 · 🎲 다른 느낌 · 쓴 그대로 · ↶ 한 획 지우기 · 미리보기.",
         "📱 휴대폰에서 서명: 서명판의 [📱 QR코드 촬영해서 휴대폰에서 서명하기]을 누르면 QR 이 뜹니다. 폰 카메라로 찍어 나온 화면에 손가락·펜으로 쓰고 [PC로 보내기]를 누르면 PC 서명판에 들어오고, 펜·굵기를 다시 골라 [서명 넣기]를 누르면 됩니다. (PC와 폰이 같은 네트워크일 필요는 없고 인터넷만 되면 됩니다. 서명은 전달 후 서버에서 바로 지워집니다)",
         "🔴 저장된 서명·도장 불러오기: 저장해 둔 서명이나 사진 파일을 같은 판에서 쓸 수 있습니다. 서명을 쓴 뒤 [💾 이 서명 저장]을 누르면 목록에 보관되고, 다른 PDF에서도 불러 쓸 수 있습니다. 서명 칸 왼쪽에 이름이 적혀 있으면 [이름] 칸에 자동으로 들어가 그 이름으로 저장되며, 불러오기 창에서는 서명 그림이 이름·날짜와 함께 목록으로 나오고 이름으로 검색할 수 있습니다. 서명은 PDF에 그림으로 들어가며 Ctrl+Z 로 되돌립니다.",
@@ -4171,17 +4171,72 @@ class PageTools:
             self._pt_finish([p], "서명을 넣었습니다. (Ctrl+Z 되돌리기)")
         self.sign_pad(aspect=aspect, title=("서명 — " + label) if label else "서명", who=who, on_apply=apply)
 
+    SIGN_RECT_MSG = "서명 영역: 서명을 넣고 싶은 곳을 마우스로 끌어서 네모 칸을 만드세요. 칸은 가능한 한 크게! (Esc = 취소)"
+
+    def sign_rect_pick(self, p0=None, rect0=None, label=""):
+        """서명 영역을 끌어서 정하는 상태로 들어감. 그냥 클릭하면 rect0(있으면) 또는 클릭한 칸을 씀"""
+        def hook(p, rect, pt):
+            if rect is not None and (rect.width < 12 or rect.height < 8):
+                rect = None
+            if rect is None:
+                if rect0 is not None and p == p0 and pt in fitz.Rect(rect0):
+                    rect = fitz.Rect(rect0)
+                else:
+                    rect = self._sign_rect_at(p, pt)
+            self.end_click_hook()
+            self.sign_open(p, rect, label if (rect0 is not None and p == p0 and fitz.Rect(rect) == fitz.Rect(rect0)) else "")
+        self.set_rect_hook(hook, self.SIGN_RECT_MSG)
+
+    def sign_guide(self, p=None, rect=None, label=""):
+        """서명 칸을 눌렀을 때: 영역을 직접 네모로 만들도록 안내하는 팝업.
+        p/rect 가 있으면 [이 칸 그대로 서명] 도 고를 수 있음"""
+        if self.conf["prefs"].get("sign_guide_off"):
+            if rect is not None:
+                self.sign_open(p, rect, label)
+            else:
+                self.sign_rect_pick()
+            return
+        dlg = Popup(self.root)
+        dlg.center = True
+        dlg.title("서명 넣기 안내")
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        frm = ttk.Frame(dlg, padding=14)
+        frm.pack()
+        ttk.Label(frm, text="✍ 서명할 영역을 직접 정해 주세요", font=("맑은 고딕", 12, "bold"), foreground="#1a5fb4").pack(anchor="w")
+        ttk.Label(frm, justify="left", wraplength=420, text=(
+            "\n1. [네모 칸 만들기]를 누른 뒤, 서명을 넣고 싶은 곳을 마우스로 끌어서 네모 칸을 만드세요.\n"
+            "2. 서명은 그 네모 칸 크기에 맞춰 들어갑니다.\n"
+            "3. 서명 칸은 가능한 한 크게 만들어 주세요. 칸이 클수록 서명판도 크게 열려서 쓰기 편하고, "
+            "휴대폰 서명 화면도 커집니다. (옆 칸·글자를 조금 덮어도 괜찮으면 넉넉하게)")).pack(anchor="w")
+        off = tk.BooleanVar(value=False)
+        ttk.Checkbutton(frm, text="이 안내를 다시 보지 않기", variable=off).pack(anchor="w", pady=(10, 4))
+        bt = ttk.Frame(frm)
+        bt.pack(fill="x", pady=(4, 0))
+
+        def done(mode):
+            if off.get():
+                self.conf["prefs"]["sign_guide_off"] = True
+                save_conf(self.conf)
+            dlg.destroy()
+            if mode == "rect":
+                self.sign_rect_pick(p, rect, label)
+            elif mode == "cell":
+                self.sign_open(p, rect, label)
+        tk.Button(bt, text="▭ 네모 칸 만들기", command=lambda: done("rect"), bg="#1971c2", fg="#ffffff", activebackground="#1864ab",
+                  activeforeground="#ffffff", font=("맑은 고딕", 10, "bold"), relief="flat", bd=0, padx=14, pady=5,
+                  cursor="hand2").pack(side="left")
+        if rect is not None:
+            ttk.Button(bt, text="이 칸 그대로 서명", command=lambda: done("cell")).pack(side="left", padx=8)
+        ttk.Button(bt, text="취소", command=lambda: done(None)).pack(side="right")
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+
     def sign_start(self):
-        """페이지 메뉴: 서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열림"""
+        """서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열림 (먼저 안내 팝업)"""
         if not self._pt_need_doc():
             return
-
-        def hook(p, rect, pt):
-            if rect is None:
-                rect = self._sign_rect_at(p, pt)
-            self.end_click_hook()
-            self.sign_open(p, rect)
-        self.set_rect_hook(hook, "서명: 서명할 칸을 클릭하거나, 끌어서 칸을 정하세요. (Esc = 취소)")
+        self.sign_guide()
 
     def _sign_rect_at(self, p, pt):
         page = self.doc[p]
@@ -4990,7 +5045,7 @@ class PageTools:
             if r.x0 - pad <= pt.x <= r.x1 + pad and r.y0 - pad <= pt.y <= r.y1 + pad:
                 hit = f
                 break
-        m.add_command(label="✍ 여기에 서명하기", command=lambda: self.sign_open(p, self._sign_rect_at(p, pt)))
+        m.add_command(label="✍ 여기에 서명하기", command=lambda: self.sign_guide(p, self._sign_rect_at(p, pt)))
         if hit is None and not n_over:
             m.add_separator()
             return True
@@ -5073,7 +5128,7 @@ class PageTools:
         if hit is None:
             return False
         if self.SIGN_WORDS.search(hit.get("label") or ""):
-            self.sign_open(p, hit["rect"], hit.get("label", ""))      # (서명 또는 인) 칸 → 서명판
+            self.sign_guide(p, fitz.Rect(hit["rect"]), hit.get("label", ""))      # (서명 또는 인) 칸 → 안내 → 서명판
             return True
         self._ffm_open_entry(p, hit)
         return True
