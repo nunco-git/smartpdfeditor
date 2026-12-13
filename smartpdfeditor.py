@@ -255,7 +255,8 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.13"
+APP_VER = "1.1.14"
+APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
 LOGO_PNG = (
@@ -1552,6 +1553,22 @@ def create_lnk(lnk_path, target, args="", workdir="", icon="", desc=""):
         vcall(psl.value, 9, [W], workdir or "")               # SetWorkingDirectory
         vcall(psl.value, 7, [W], desc or "")                  # SetDescription
         vcall(psl.value, 17, [W, ctypes.c_int], icon or target, 0)   # SetIconLocation
+        try:   # 작업표시줄 묶음 ID: 프로그램이 쓰는 ID 와 같아야 고정한 아이콘 위에 창이 겹쳐 표시됨 (실패해도 바로가기는 만들어 둠)
+            pps = ctypes.c_void_p()
+            if vcall(psl.value, 0, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                     ctypes.byref(guid("{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}")), ctypes.byref(pps)) == 0 and pps:
+                class PKEY(ctypes.Structure):
+                    _fields_ = [("fmtid", GUID), ("pid", ctypes.c_ulong)]
+                key = PKEY(guid("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}"), 5)      # PKEY_AppUserModel_ID
+                buf = ctypes.create_unicode_buffer(APP_USER_MODEL_ID)
+                pv = (ctypes.c_ubyte * 24)()
+                ctypes.cast(pv, ctypes.POINTER(ctypes.c_ushort))[0] = 31             # VT_LPWSTR
+                ctypes.cast(ctypes.byref(pv, 8), ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(buf)
+                vcall(pps.value, 6, [ctypes.c_void_p, ctypes.c_void_p], ctypes.byref(key), ctypes.byref(pv))   # SetValue
+                vcall(pps.value, 7, [])                                                                       # Commit
+                vcall(pps.value, 2, [])
+        except Exception:
+            pass
         hr = vcall(psl.value, 0, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
                    ctypes.byref(guid("{0000010B-0000-0000-C000-000000000046}")), ctypes.byref(ppf))
         if hr != 0 or not ppf:
@@ -12471,7 +12488,7 @@ def main():
     if sys.platform == "win32":
         try:   # 작업표시줄에서 python 이 아닌 '스마트PDF Editor' 로 따로 묶이고 아이콘이 보이게
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("smartgong.smartpdfeditor")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
         except Exception:
             pass
     args = sys.argv[1:]

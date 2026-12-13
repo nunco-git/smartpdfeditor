@@ -40,8 +40,8 @@ Name: "startup"; Description: "Windows 시작할 때 자동으로 실행 (시작
 Source: "..\dist_dir\smartpdfeditor\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\스마트PDF Editor.lnk"; Filename: "{app}\{#ExeName}"
-Name: "{autodesktop}\스마트PDF Editor.lnk"; Filename: "{app}\{#ExeName}"; Tasks: desktopicon
+Name: "{autoprograms}\스마트PDF Editor.lnk"; Filename: "{app}\{#ExeName}"; AppUserModelID: "smartgong.smartpdfeditor"
+Name: "{autodesktop}\스마트PDF Editor.lnk"; Filename: "{app}\{#ExeName}"; AppUserModelID: "smartgong.smartpdfeditor"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SmartPDFEditor"; ValueData: """{app}\{#ExeName}"""; Flags: uninsdeletevalue; Tasks: startup
