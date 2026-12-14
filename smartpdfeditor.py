@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.17"
+APP_VER = "1.1.18"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -464,7 +464,7 @@ HELP_SECTIONS = [
         "북마크는 파일마다 따로 — 북마크 탭에는 지금 보고 있는 파일의 북마크만 보이고, 다른 탭(파일)을 고르면 그 파일 것으로 바뀝니다. 위쪽 '모든 파일'을 체크하면 전체가 보입니다.",
         "줄 끝 × 로 바로 삭제 · 오른쪽 클릭: 열기 · 이름 바꾸기(F2) · 삭제 · 새 폴더",
         "Ctrl·Shift+클릭으로 여러 개 골라 Delete로 한꺼번에 삭제, Ctrl+A 전체 선택",
-        "목록 위 🔍 칸(즐겨찾기 검색 · 북마크 검색 · 최근파일 검색)에 입력하면 이름·경로(북마크는 쪽 번호도)로 바로 걸러 보입니다. Esc로 지우기",
+        "[검색]·[최근] 탭 위 🔍 칸에 입력하면 이름·경로(북마크는 쪽 번호도)로 바로 걸러 보입니다. Esc로 지우기",
         "[최근] 탭(맨 오른쪽): 최근 본 파일 200개 · 마지막으로 본 쪽 · 열어본 시각 — 🔍 칸으로 파일 이름·날짜 찾기",
         ("주", "모두 자동으로 저장됩니다: %APPDATA%\\smartpdfeditor\\settings.json  (파일은 경로만 기억하므로 옮기면 회색으로 표시)"),
     ]),
@@ -659,11 +659,12 @@ class TreePanel(ttk.Frame):
         self.add_text = add_text
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 3))
-        ttk.Button(bar, text=add_text, command=self.add).pack(side="left")
-        ttk.Button(bar, text="새 폴더", command=self.new_folder).pack(side="left", padx=2)
-        ttk.Button(bar, text="이름", width=4, command=self.rename).pack(side="left")
-        db = ttk.Button(bar, text="삭제", width=4, command=self.delete)
-        db.pack(side="left", padx=2)
+        ttk.Style().configure("Mini.TButton", padding=(2, 1))              # 좁은 옆 창: 버튼 여백을 줄임
+        ttk.Button(bar, text=add_text, style="Mini.TButton", width=-1, command=self.add).pack(side="left")
+        ttk.Button(bar, text="새폴더", style="Mini.TButton", width=-1, command=self.new_folder).pack(side="left", padx=1)
+        ttk.Button(bar, text="이름", style="Mini.TButton", width=-1, command=self.rename).pack(side="left")
+        db = ttk.Button(bar, text="삭제", style="Mini.TButton", width=-1, command=self.delete)
+        db.pack(side="left", padx=1)
         Tooltip(db, "선택한 항목 삭제 (Ctrl·Shift+클릭으로 여러 개 선택, Ctrl+A 전체 선택)")
         self.scope = None                       # 파일별 보기: 함수() → 지금 파일 경로 (북마크 탭에서 씀)
         self.scope_all = tk.BooleanVar(value=False)
@@ -672,8 +673,9 @@ class TreePanel(ttk.Frame):
         self.scope_lbl.pack(side="left", fill="x", expand=True)
         ttk.Checkbutton(self.scope_bar, text="모든 파일", variable=self.scope_all,
                         command=lambda: self.refresh()).pack(side="right")
-        self.filter = FilterBox(self, lambda: self.refresh(), title=search_title)
-        self.filter.pack(fill="x", pady=(0, 3))
+        self.filter = FilterBox(self, lambda: self.refresh(), title=search_title or "검색")
+        if search_title:                                  # 즐겨찾기·북마크 목록은 검색칸 없이 (목록이 길지 않음)
+            self.filter.pack(fill="x", pady=(0, 3))
         self.tv = ttk.Treeview(self, show="tree", selectmode="extended", columns=("x",))
         self.tv.column("#0", stretch=True, width=180)
         self.tv.column("x", width=24, minwidth=24, stretch=False, anchor="center")   # 줄 끝 × (삭제)
@@ -2355,6 +2357,8 @@ ICON_DATA["light"]["fit_wc"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAA
 ICON_DATA["light"]["fit_hc"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAABMElEQVR4nGNgwAL277/Ks//UVQkQTQyfINh/7ELG/mMXz+87dimdGD5ug64CbT52OQNsOzVcCFYEtBlEByfkaIQk5vljwyA5uOVX8RgKsnHfsQvpIDo4PrcuJCH3FwgHJ+T9BmEYPyQhpxbZcqLCEebCgKSSMKv06QdBGMSGuxDJcsJhCPWGdsMqNq3sDXXa2et/gDCYDRQjykXoYQji62RtkNXO3nARYuC670B8ESSGzXKCYQgVYtTK2qiinbX+jHbWulM6ueuVQWLYLCcaqORuY9fKXn8M6LojyN4lKwzxGUgUwOIN3F4mJwzxRgo5YQhJNuvgyUY7Z30tzNskhyFKws6YfsAqbdoB5IRNlItQ8jKhrEdyXiZUOBAbhkQXrkBMMAzBGqhVuJLsQhwuAwDUVtWzJYAk2wAAAABJRU5ErkJggg=="
 ICON_DATA["dark"]["fit_wc"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAABZ0lEQVR4nGNgwAKyGhp4Sku7JEA0MXyCoLCqPaOoqv18UU1bOjF8nKChYSpPMVAxyHaquBCkCGQziCbkC5jlIBqnoqysBp6Smo703YcvRR27eK/k6tVXGIpBYiC5TbtOphRVtV0gaPn///8Zj124O+vohTvPT129j6EYJAaS23/q2mJQWIIcgdcbRTUdmQdOX19GyMCjF+9OB1rPiNd1kDBsu7Dr6MVNIE2HzlyTrN7wXzZ32392EAaxYQYeOH1jcVFlRybBMAQFNMyFk3Z/Dqrf9P9qw6b/aXWb/qeD2FP2fg0Eye0+emk9SWG4/dSTH82b/72s3/z/X/3G/3fBGMhu3vz3JUiO5DCEG7gJaOCm/7ehGG4gWWEI8h7MyyAM9vIuiJfJCkN8kUJyGA7mdNh+ftOekylHL9wu3n/1KobtIDGQ3J4jl8OJCkOgonS83kCznGAYElu4gg0kxnKqFa6kuhBX4QoACbPWaeLElsQAAAAASUVORK5CYII="
 ICON_DATA["dark"]["fit_hc"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAACXBIWXMAAA7EAAAOxAGVKw4bAAABMUlEQVR4nGNgwAKyGhp4Sku7JEA0MXyCoLCqPaOoqv18UU1bOjF8nKChYSpPMVAxyHaquBCkCGQziD526b7GiUv3/bHh/WduasAsB9E4DczKauApquxIB9HHLtytO3bx7i8QPnrh7m8QhvGPXLhTi2w5UeEIc+HBC/fCZu79dBCEQWyYC5EtJxiGMG80XP3PVr/pfx0Q/4DiOpAYUS5CD0MQv2XDf1mgIRfrQIZt/P8dxAaJYbOcYBhCRP4zVmz8rwI08AwQn6pZ/18ZJIbNcqJB7rb/7HUb/x0DGnikYRXCu2SFIT4DiQKY3sDtZbLCEF+kkBWG6MmmbvP/WliyITkMkRP2rH2fD8wEYuSETZSLUPIygaxHel4mUDgQHYbEFq5gAwmFIQhQrXAl1YW4ClcAqGvMr+INvE8AAAAASUVORK5CYII="
+ICON_DATA["light"]["redo"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAACXklEQVR4Xs1UP2gTYRR/73J/2lipHczQQXRVi0OEYLzkSy4XdahuNzh0cBELxUVwkxDoJDhkExfBSbihYylNmkSugsOBS+PsmkUqNKZfknvyjku4SImpkw8+uO+79733e7/f+x7A/244B8C4D83hf6ah4ziJSqWixP/yGa/zBp1CnV5fTwrHWbruOHosUNxHiSf5s2RGFABAImeVN4DoWUCUVhBVIvqJiIdE8MZr1RuMvlqtMgVTNMQD8jetmebKJX1hV9OMjJT9b0TUAsIfgHRNwYQwDH21fyrfes39TUZs2+tXfsnejf7Jcdv3/d44IFYqFWw0GssJPblHCGvBcPTQazfqcb4YVbPtbam6XpNS7gLQoqpqmeFwcFQSuUyn08EwIHPguu7obsH6YOjGxkmvf/uL1/T5vNvthj6pVIpc12U6yMyXnieXLtTkQIZlSTl4ddhubKfTaY19wwu2bS/nijZlhVWLksRFGFuoPm/Mov3ELFgvC+UHZIqSPQbGCoWt0R/iTVXTAAF3AEJxRme0B6Pkc/Sa9fde6+D1UMrHGMgj9uUK1ElqBIMVRlQGkXKzmp6EEGpEw8dY4lDxEGE2a6+K0j26k7de8H7Mx98somA6efQi0CxYn/NW+ZhbZxw0ujD1YmbZlGOCRk8VRYEVPblvmuZl3/cHEWes7lw2gRp1fpAxi2lD1z4RBQkgeKcoygGM8Gu7vfc9ijhzQEwQVqvVgMvj/pO901sI4BLCprG4sDOC4RYLJYQ492AAiE2YbPbRRbNgCyHuX43QzVJ+Nrf/MqbmsfHLmFvl34Uq6Z6qFjdZAAAAAElFTkSuQmCC"
+ICON_DATA["dark"]["redo"] = "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAACGUlEQVR4Xs1UO28TQRi8zTkUUVCwBA0FoqBMl5ICCWjo+AnwB9IgUSG5oqOBAkokkCjc0KV1gYQicGUJirhyhO+17zv7bNm+DNpj93DwK+kY6aTV7mq+me+bW8/730E2CQRQ3SGEYNP9pYSWZMvzPBBCzhwJAN+sCSHFJuIK84oMAOwA2AVwZY64EgJgyxVagDk0m81m05dy8ITL9DhK+JQJDcqVFio7iqh8YAsZoqUOnZLy8EunU+dCHQMAFepnGLG3YUxfhjH7JFTaN/tM6HdOTZ7nt4KEP+r3+zvnbBp1Sqm6Tgff0mw4iiL28F8L5g4T+rAAEDN5FMSslY8neZTw7+bMOHPqykUYsQ/TWYFeLziwtvxWq1UDYD7fWeyH7NAoncyASQEkTLww99vt9nY1BCHEHhMKv4L4tSWrhjA/DDeAmMmnMeXPx5MZnBtzVvO8Mh4FUNvfu7brTQv92Q5nIRo2hwVMcq7X35euwuTU970ftuhZlS1K5X0ARczTu8bayihY2Fb86dk8XFR6PXozG45wGtBn1vL2YrAWYQdxPj6WlAQx/ap0pjudXt2RGqWNRqPM54Vh005CzveH+UjrNGufnAQ3LkywDH+tBwc6HQyFysYJl2+G4+njUMrbtq+r/4wVpGWTu93uHakGHylXU5O3MGavbAtMKi4Hp9SAUlwVIr1nFFrCyyl0WPuCbMDaiqvexXX4DWvRrsg0UrCDAAAAAElFTkSuQmCC"
 
 # 프로그램 아이콘 (스마트클립 색: 주황 바탕 · 흰 문서 · 갈색 PDF 띠) — 창 제목줄·작업표시줄용
 APP_ICON_PNG = {
@@ -2720,6 +2724,7 @@ class DocTab:
         self.path = None
         self.page_no = 0
         self.undo = []
+        self.redo = []
         self._dirty = False
         self.items_cache = {}
         self.words_cache = {}
@@ -5792,6 +5797,7 @@ class App(PageTools):
         self._last_size = (0, 0)
         self._sync_page = True
         self.undo = []
+        self.redo = []
         self.dirty = False
         self.img = None
         self.unit = tk.StringVar(value=pr.get("unit", "line"))
@@ -6190,8 +6196,10 @@ class App(PageTools):
         mb.add_cascade(label="파일", menu=fm)
 
         em = tk.Menu(mb, tearoff=0)
-        em.add_command(label="되돌리기", accelerator="Ctrl+Z", command=self.do_undo,
+        em.add_command(label="뒤로 되돌리기", accelerator="Ctrl+Z", command=self.do_undo,
                        image=self.menu_icon("undo"), compound="left")
+        em.add_command(label="앞으로 되돌리기", accelerator="Ctrl+Y", command=self.do_redo,
+                       image=self.menu_icon("redo"), compound="left")
         em.add_command(label="이 파일에서 찾기", accelerator="Ctrl+F", command=lambda: self.focus_search("file"),
                        image=self.menu_icon("find"), compound="left")
         em.add_command(label="다음 찾기", accelerator="F3", command=lambda: self.search_panel.step(1))
@@ -6382,10 +6390,9 @@ class App(PageTools):
         btn("save", self.save, "저장 — 지금 파일에 바로 저장 (Ctrl+S)", "저장")
         btn("save_as", self.save_as, "다른 이름으로 저장 (Ctrl+Shift+S)")
         btn("print", self.print_doc, "인쇄 (Ctrl+P) — 고친 내용·메모·색칠까지 그대로", "인쇄")
-        btn("undo", self.do_undo, "되돌리기 (Ctrl+Z)")
+        btn("undo", self.do_undo, "뒤로 되돌리기 (Ctrl+Z)")
+        btn("redo", self.do_redo, "앞으로 되돌리기 (Ctrl+Y · Ctrl+Shift+Z)")
         sep()
-        btn("rot_l", lambda: self.rotate_pages([self.page_no], -90), "이 쪽 왼쪽으로 회전 (Ctrl+L)")
-        btn("rot_r", lambda: self.rotate_pages([self.page_no], 90), "이 쪽 오른쪽으로 회전 (Ctrl+R)")
         btn("rot_many", self.rotate_dialog, "여러 쪽 골라서 회전")
         btn("rot_all", lambda: self.rotate_all(90), "전체 쪽 오른쪽으로 회전 (메뉴 [페이지]에 왼쪽 회전)")
 
@@ -6394,8 +6401,8 @@ class App(PageTools):
         self.toolarea.pack(in_=bar, side="left", padx=(6, 0))
         self._fit_job = None
         self.toolbtns = ttk.Frame(self.toolarea)
-        short = {"edit": "수정", "mark": "색칠", "hide": "감추기", "shape": "도형", "memo": "메모",
-                 "erase": "지우개", "capture": "캡쳐"}
+        short = {"edit": "글자수정", "mark": "색칠", "hide": "감추기", "shape": "도형", "memo": "메모",
+                 "erase": "지우기", "capture": "캡쳐"}
         tips = {"edit": "글자 수정 — 글자를 클릭 · 빈 칸을 클릭하거나 끌어서 칸에 글자 넣기 (Esc)",
                 "mark": "색칠 — 글자 클릭 또는 영역 끌기",
                 "hide": "감추기 — 아래 내용을 지우고 덮기", "shape": "도형 — 사각형·원·선·화살표 (Shift: 정사각형·정원)",
@@ -6404,8 +6411,9 @@ class App(PageTools):
         self.tool_rbs = {}
         for k, _ in TOOLS:
             rb = ttk.Radiobutton(self.toolbtns, text=short[k], value=k, variable=self.mode, style="Toolbutton",
-                                 compound="image", command=self.on_tool_click)
-            self.set_icon(rb, "t_" + k, "top")
+                                 compound="top", width=-1, command=self.on_tool_click)
+            rb._stack = True                                  # PDF병합 등과 같은 크기: 아이콘 위·글자 아래
+            self.set_icon(rb, "s_t_" + k, "top")
             rb.pack(side="left", padx=0)
             Tooltip(rb, tips[k])
             self.tool_rbs[k] = rb
@@ -6556,11 +6564,15 @@ class App(PageTools):
         self.side_box = ttk.Frame(self.pw)
         self.side = ttk.Notebook(self.side_box, width=AD_W)
         self.fav_panel = TreePanel(self.side, self.conf["favorites"], self.new_favorite, self.open_favorite,
-                                   lambda n: "📄 " + n.get("name", ""), self.persist, "＋ 현재 파일", "즐겨찾기 검색")
+                                   lambda n: "📄 " + n.get("name", ""), self.persist, "＋ 현재 파일", None)
         self.bm_panel = TreePanel(self.side, self.conf["bookmarks"], self.new_bookmark, self.open_bookmark,
-                                  lambda n: f"🔖 {n.get('name', '')}", self.persist, "＋ 북마크 추가", "북마크 검색")
+                                  lambda n: f"🔖 {n.get('name', '')}", self.persist, "＋ 북마크 추가", None)
         self.fav_panel.app = self.bm_panel.app = self
         self.bm_panel.scope = lambda: self.path if self.doc else None    # 북마크는 지금 파일 것만 보임
+        ab_ = ttk.Button(self.bm_panel, text="🔖 자동 북마크 만들기 (목차·제목 찾기) …", style="Mini.TButton",
+                         command=lambda: self.auto_bookmark_dialog(True))
+        ab_.pack(fill="x", pady=(0, 3), before=self.bm_panel.tv)
+        Tooltip(ab_, "목차 쪽이나 제목 글자를 찾아 북마크를 한꺼번에 만듭니다")
         self.bm_panel.refresh()
         self.side.add(self.fav_panel, text="즐겨찾기")
         self.side.add(self.bm_panel, text="북마크")
@@ -6672,6 +6684,8 @@ class App(PageTools):
         r.bind("<Control-S>", lambda e: self.save_as())            # Ctrl+Shift+S
         r.bind("<Control-p>", lambda e: self.print_doc())
         r.bind("<Control-z>", lambda e: self.do_undo())
+        r.bind("<Control-y>", lambda e: self.do_redo())
+        r.bind("<Control-Z>", lambda e: self.do_redo())               # Ctrl+Shift+Z
         r.bind("<Control-f>", lambda e: (self.focus_search("file"), "break")[1])   # 지금 PDF 파일에서 찾기
         def nav(f):   # 글자 입력칸에서는 Home/End/PgUp/PgDn을 쪽 이동에 쓰지 않음
             return lambda e: None if isinstance(e.widget, (tk.Entry, ttk.Entry, tk.Text, tk.Spinbox)) else f()
@@ -8472,6 +8486,7 @@ class App(PageTools):
                 self.slots[p] = (round(x), round(y), round(w), round(h))
                 x += w + GAP
             y += rh + GAP
+        self._lay_crop = crop
         total_h = y - GAP + MARGIN
         if crop:
             total_h = y - GAP + (4 if self.fit.get() == "height_c" else MARGIN) - (self.sizes[pages[-1]][1] - crop[3]) * z
@@ -8693,7 +8708,15 @@ class App(PageTools):
             return
         sz = 24 if img_w >= 300 else 18
         gap, m = 4, 6
-        x1 = x + img_w - m
+        crop = getattr(self, "_lay_crop", None)
+        top0 = y
+        right0 = x + img_w
+        if crop and self.fit.get() in ("width_c", "height_c"):      # 여백 제외 맞춤: 쪽 모서리는 화면 밖 → 보이는 내용의 오른쪽 위에
+            z = self.zoom
+            right0 = x + min(img_w, crop[2] * z)
+            top0 = y + max(0, crop[1] * z)
+        y = top0
+        x1 = right0 - m
         for name, d in (("rcw", 90), ("rccw", -90)):          # 오른쪽 끝이 ⟳(오른쪽으로), 그 왼쪽이 ⟲(왼쪽으로)
             x0 = x1 - sz
             tg = ("rotbtn", f"rp{p}", name)
@@ -9707,6 +9730,7 @@ class App(PageTools):
     def push_undo(self):
         data = self.doc.tobytes()
         self.undo.append((data, self.page_no))
+        self.redo = []                                      # 새로 고치면 '앞으로 되돌리기' 기록은 없어짐
         del self.undo[:-UNDO_MAX]
         total = sum(len(d) for d, _ in self.undo)          # 큰 파일은 되돌리기 기록이 메모리를 너무 먹지 않게 (최대 약 400MB, 최소 3개)
         while len(self.undo) > 3 and total > 400 * 1024 * 1024:
@@ -9717,12 +9741,34 @@ class App(PageTools):
             self.status.set("되돌릴 내용이 없습니다.")
             return
         data, pg = self.undo.pop()
+        try:
+            self.redo.append((self.doc.tobytes(), self.page_no))      # 앞으로 되돌리기(다시 실행)용으로 지금 상태를 남김
+            del self.redo[:-UNDO_MAX]
+        except Exception:
+            pass
         self._sizes_key = None
         self.doc = fitz.open("pdf", data)
         self.page_no = pg
         self.dirty = bool(self.undo)
         self.render(goto=pg if self.view == "single" else None)
-        self.status.set("되돌렸습니다.")
+        self.status.set("뒤로 되돌렸습니다. (앞으로 되돌리기: Ctrl+Y)")
+
+    def do_redo(self):
+        if not self.redo:
+            self.status.set("앞으로 되돌릴 내용이 없습니다.")
+            return
+        data, pg = self.redo.pop()
+        try:
+            self.undo.append((self.doc.tobytes(), self.page_no))
+            del self.undo[:-UNDO_MAX]
+        except Exception:
+            pass
+        self._sizes_key = None
+        self.doc = fitz.open("pdf", data)
+        self.page_no = pg
+        self.dirty = True
+        self.render(goto=pg if self.view == "single" else None)
+        self.status.set("앞으로 되돌렸습니다. (뒤로 되돌리기: Ctrl+Z)")
 
     def apply_edits(self, page, edits):
         """edits: [(rect, origin, size, color, bold, new_text)] 를 한 페이지에 적용"""
@@ -12566,7 +12612,7 @@ class App(PageTools):
 
 
 # 문서별 값은 지금 탭(self.tab)에 저장 → 기존 코드의 self.doc, self.page_no 등이 그대로 탭 단위로 동작
-for _n in ("doc", "path", "page_no", "undo", "items_cache", "words_cache", "annot_cache", "mats", "sizes", "slots", "imgs",
+for _n in ("doc", "path", "page_no", "undo", "redo", "items_cache", "words_cache", "annot_cache", "mats", "sizes", "slots", "imgs",
            "_sizes_key"):
     setattr(App, _n, property(lambda self, _n=_n: getattr(self.tab, _n),
                               lambda self, v, _n=_n: setattr(self.tab, _n, v)))
