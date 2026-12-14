@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.21"
+APP_VER = "1.1.22"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -446,7 +446,6 @@ HELP_SECTIONS = [
     ("찾기", "find", [
         ("키", "Ctrl+F", "이 파일에서 찾기 — 찾은 곳 목록이 나오고 첫 곳으로 이동해 파랗게 표시"),
         ("키", "Enter · F3  /  Shift+F3", "다음 찾은 곳  /  이전 찾은 곳"),
-        ("키", "Ctrl+Shift+F", "폴더에서 PDF 찾기 — 파일 이름·본문으로, 하위 폴더까지"),
         ("키", "Ctrl+H", "찾아 바꾸기"),
         "폴더 검색 결과는 [목록 저장]으로 즐겨찾기·북마크 폴더에 넣어 둘 수 있습니다.",
     ]),
@@ -2837,7 +2836,7 @@ class RecentPanel(ttk.Frame):
         self.info.pack(side="left")
         ttk.Button(bar, text="모두 지우기", command=app.clear_recent).pack(side="right")
         self.filter = FilterBox(self, lambda: self.refresh(), "파일 이름·경로로 찾기", "최근파일 검색")
-        self.filter.pack(fill="x", pady=(0, 3))
+        # (최근파일 검색칸은 없앰: 만들기만 하고 화면에는 올리지 않음 → 항상 전체 표시)
         self.tv = ttk.Treeview(self, columns=("page", "time"), show="tree headings", selectmode="browse")
         self.tv.heading("#0", text="파일")
         self.tv.heading("page", text="쪽")
@@ -2936,8 +2935,7 @@ class SearchPanel(ttk.Frame):
         self.results = []      # [(path, [(page, snippet)])]
         self.words = []
 
-        r0 = ttk.Frame(self)
-        r0.pack(fill="x", pady=(0, 3))
+        r0 = ttk.Frame(self)          # (폴더에서 찾기는 없앰: 이 파일에서 찾기만 쓰므로 이 줄은 보이지 않음)
         ttk.Radiobutton(r0, text="이 파일에서", value="file", variable=self.scope, style="Toolbutton",
                         command=self.on_scope).pack(side="left", expand=True, fill="x")
         ttk.Radiobutton(r0, text="폴더에서 PDF 찾기", value="folder", variable=self.scope, style="Toolbutton",
@@ -2995,7 +2993,8 @@ class SearchPanel(ttk.Frame):
         self.on_scope()
 
     def on_scope(self):
-        """이 파일에서 / 폴더에서 바꾸기"""
+        """찾기는 항상 이 파일에서"""
+        self.scope.set("file")
         self.running = False
         if self.scope.get() == "folder":
             self.nav.pack_forget()
@@ -6329,7 +6328,6 @@ class App(PageTools):
         bm.add_command(label="즐겨찾기 보기", command=lambda: self.show_side(self.fav_panel))
         bm.add_command(label="북마크 보기", command=lambda: self.show_side(self.bm_panel))
         bm.add_command(label="최근 본 파일 보기", command=lambda: self.show_side(self.recent_panel))
-        bm.add_command(label="폴더에서 PDF 찾기", accelerator="Ctrl+Shift+F", command=lambda: self.focus_search("folder"))
         mb.add_cascade(label="즐겨찾기", menu=bm)
 
         sm = tk.Menu(mb, tearoff=0)
@@ -6479,7 +6477,11 @@ class App(PageTools):
         sbar.columnconfigure(1, weight=0)                      # 오른쪽 끝: 쪽 이동·확대·보기 아이콘
         ttk.Label(sbar, textvariable=self.status, anchor="w").grid(row=0, column=0, sticky="ew", padx=(2, 8))
         nav = ttk.Frame(sbar)
-        nav.grid(row=0, column=1, sticky="e")
+        try:
+            _m3 = int(self.root.winfo_fpixels("3c"))        # 맨 오른쪽 아이콘 뒤에 약 3cm 여백
+        except tk.TclError:
+            _m3 = 113
+        nav.grid(row=0, column=1, sticky="e", padx=(0, _m3))
 
         def sbtn(icon, cmd, tip):
             b_ = ttk.Button(nav, command=cmd, compound="image", width=-1)
@@ -6489,12 +6491,13 @@ class App(PageTools):
 
         def ssep():
             ttk.Separator(nav, orient="vertical").pack(side="left", fill="y", padx=6)
-        def tbtn(text, cmd, tip):
-            b_ = ttk.Button(nav, text=text, command=cmd, width=2)
+        def tbtn(text, cmd, tip, help_=None):
+            b_ = ttk.Button(nav, text=text, width=2)
+            b_.configure(command=(lambda: (cmd(), click_tip(b_, tip.split(" (")[0], help_))) if help_ else cmd)
             b_.pack(side="left", padx=1)
             Tooltip(b_, tip)
-        tbtn("⏮", lambda: self.goto(0), "맨 앞 쪽 (Ctrl+Home)")
-        tbtn("«", lambda: self.goto(max(0, self.page_no - 10)) if self.doc else None, "10쪽 앞으로")
+        tbtn("⏮", lambda: self.goto(0), "맨 앞 쪽 (Ctrl+Home)", "문서의 첫 쪽으로 이동합니다. (Ctrl+Home)")
+        tbtn("«", lambda: self.goto(max(0, self.page_no - 10)) if self.doc else None, "10쪽 앞으로", "지금 쪽에서 10쪽 앞으로 이동합니다. (첫 쪽에서 멈춤)")
         sbtn("prev", lambda: self.go(-1), "이전 쪽 (PgUp)")
         self.page_var = tk.StringVar(value="0 / 0")
         e = ttk.Entry(nav, textvariable=self.page_var, width=9, justify="center")
@@ -6503,8 +6506,8 @@ class App(PageTools):
         e.bind("<Return>", self.jump)
         Tooltip(e, "쪽 번호를 넣고 Enter (Ctrl+G)")
         sbtn("next", lambda: self.go(1), "다음 쪽 (PgDn)")
-        tbtn("»", lambda: self.goto(min(len(self.doc) - 1, self.page_no + 10)) if self.doc else None, "10쪽 뒤로")
-        tbtn("⏭", lambda: self.goto(len(self.doc) - 1) if self.doc else None, "맨 뒤 쪽 (Ctrl+End)")
+        tbtn("»", lambda: self.goto(min(len(self.doc) - 1, self.page_no + 10)) if self.doc else None, "10쪽 뒤로", "지금 쪽에서 10쪽 뒤로 이동합니다. (마지막 쪽에서 멈춤)")
+        tbtn("⏭", lambda: self.goto(len(self.doc) - 1) if self.doc else None, "맨 뒤 쪽 (Ctrl+End)", "문서의 마지막 쪽으로 이동합니다. (Ctrl+End)")
         ssep()
         sbtn("zoom_out", lambda: self.set_zoom(self.zoom / 1.2), "축소 (Ctrl+-)")
         self.zoom_lbl = ttk.Label(nav, text=f"{round(self.zoom * 100)}%", width=5, anchor="center")
@@ -6678,7 +6681,7 @@ class App(PageTools):
         r.bind("<Control-w>", lambda e: self.close_tab(self.tab))
         r.bind("<Control-Tab>", lambda e: self.next_tab(1))
         r.bind("<Control-Shift-Tab>", lambda e: self.next_tab(-1))
-        r.bind("<Control-F>", lambda e: (self.focus_search("folder"), "break")[1])
+        r.bind("<Control-F>", lambda e: (self.focus_search("file"), "break")[1])
         r.bind("<Control-h>", lambda e: self.find_replace())
         r.bind("<F3>", lambda e: self.search_panel.step(1))
         r.bind("<Shift-F3>", lambda e: self.search_panel.step(-1))
@@ -7285,7 +7288,7 @@ class App(PageTools):
             self.apply_panel()
         self.side.select(self.search_panel)
         sp = self.search_panel
-        sp.scope.set(scope)
+        sp.scope.set("file")
         sp.on_scope()
         if scope == "file" and self.sel and self.sel["text"].strip() and len(self.sel["text"]) < 60:
             sp.query.set(" ".join(self.sel["text"].split()))   # 선택한 글자로 바로 찾기
@@ -9008,13 +9011,8 @@ class App(PageTools):
             self.set_compact(True)
             n, in_bar = need()
             one_row = n <= W
-            if not one_row:
-                self.set_compact(False)      # 두 줄일 때는 자리가 넉넉하니 글자도 보이게
-        if not one_row and in_bar:
-            self.toolarea.pack_forget()
-            self.bar2.pack(fill="x")
-            self.toolarea.pack(in_=self.bar2, side="left")
-        elif one_row and not in_bar:
+            # 좁아도 도구 버튼은 둘째 줄로 내리지 않고 한 줄(아이콘만)로 고정
+        if not in_bar:
             self.toolarea.pack_forget()
             self.bar2.pack_forget()
             self.toolarea.pack(in_=self.bar, side="left", padx=(6, 0))
