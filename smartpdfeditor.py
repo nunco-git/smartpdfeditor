@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.19"
+APP_VER = "1.1.20"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -5180,6 +5180,10 @@ class PageTools:
                 m.add_command(label="이 체크칸 해제 (체크칸이 아님)", command=lambda: self._ffm_set_over(p, hit, "hide"))
                 if fitz.Rect(hit["rect"]).width >= 20:
                     m.add_command(label="이 칸을 글자 입력칸으로 바꾸기", command=lambda: self._ffm_set_over(p, hit, "text"))
+                wide = [g for g in flds if g.get("kind") == "check" and fitz.Rect(g["rect"]).width >= 20]
+                if len(wide) > 1 or (wide and wide[0] is not hit):
+                    m.add_command(label=f"이 쪽의 모든 칸을 글자 입력칸으로 바꾸기 ({len(wide)}개)",
+                                  command=lambda: [self._ffm_set_over(p, g, "text") for g in wide])
                 m.add_command(label="이 쪽 체크칸 모두 해제",
                               command=lambda: [self._ffm_set_over(p, g, "hide") for g in flds if g.get("kind") == "check"])
             else:
@@ -6415,7 +6419,8 @@ class App(PageTools):
             rb._stack = True                                  # PDF병합 등과 같은 크기: 아이콘 위·글자 아래
             self.set_icon(rb, "s_t_" + k, "top")
             rb.pack(side="left", padx=0)
-            Tooltip(rb, tips[k])
+            rb.bind("<ButtonPress-1>", lambda e, k_=k: setattr(self, "_rb_was", self.mode.get() == k_ and self.app_mode.get() == "edit"), add="+")
+            Tooltip(rb, tips[k] + "  (선택된 상태에서 한 번 더 누르면 해제 = 뷰어 모드)")
             self.tool_rbs[k] = rb
         self.root.after(800, self._ffm_tick)
         # 도구 옵션(펼침메뉴 등)은 이 바로가기 왼쪽에 보임: 병합 · 용량 줄이기 · 문서(워드·엑셀·한글) 변환 · 그림 변환
@@ -6451,8 +6456,7 @@ class App(PageTools):
 
         self.swatch = color_opts(self.opt["mark"], self.mark_color, ("#ffe600", "#7cf27c", "#7fd3ff", "#ff9ecb"),
                                  self.set_color, "지금 색칠 색 (누르면 색상표)")
-        sb = ttk.Button(self.opt["edit"], text="✍ 서명", width=7, command=self.sign_start)
-        sb.pack(side="left", padx=(6, 0))
+        sb = self.sign_btn = ttk.Button(self.toolbtns, text="✍ 서명", width=7, command=self.sign_start)   # 글자수정 버튼 바로 오른쪽에 나타남
         Tooltip(sb, "손글씨 서명 — 서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열립니다. (서명 칸은 보라색 ✍ 로 표시되어 바로 눌러도 됩니다)")
         hf = self.opt["hide"]
         ttk.Label(hf, text="덮는 색").pack(side="left", padx=(6, 2))
@@ -6471,11 +6475,11 @@ class App(PageTools):
         self.status = tk.StringVar(value="PDF를 열어주세요 (Ctrl+O).")
         sbar = self.sbar = ttk.Frame(self.root, padding=(4, 1))
         sbar.pack(side="bottom", fill="x")
-        sbar.columnconfigure(0, weight=1, uniform="half")      # 왼쪽 절반: 안내 글
-        sbar.columnconfigure(1, weight=1, uniform="half")      # 오른쪽 절반: 가운데부터 쪽 이동·확대·보기
+        sbar.columnconfigure(0, weight=1)                      # 왼쪽: 안내 글 (남는 자리를 모두 씀)
+        sbar.columnconfigure(1, weight=0)                      # 오른쪽 끝: 쪽 이동·확대·보기 아이콘
         ttk.Label(sbar, textvariable=self.status, anchor="w").grid(row=0, column=0, sticky="ew", padx=(2, 8))
         nav = ttk.Frame(sbar)
-        nav.grid(row=0, column=1, sticky="w")
+        nav.grid(row=0, column=1, sticky="e")
 
         def sbtn(icon, cmd, tip):
             b_ = ttk.Button(nav, command=cmd, compound="image", width=-1)
@@ -9008,6 +9012,7 @@ class App(PageTools):
             if self.mode.get() in TOOL_LABEL:
                 self._last_tool = self.mode.get()
             self.mode.set("")                    # 뷰어 모드에서는 눌린 도구 없음
+            self._sign_btn_show(False)
             self.rect_hook = self.click_hook = self._rh = None
             self.cv.delete("sel")
             self.optbox.pack_forget()
@@ -9058,6 +9063,11 @@ class App(PageTools):
 
     def on_tool_click(self):
         """도구 버튼·메뉴를 눌렀을 때 (Esc 등으로 돌아올 때는 해당 없음)"""
+        if getattr(self, "_rb_was", False):                  # 이미 선택된 도구를 한 번 더 누름 → 선택 해제(뷰어 모드)
+            self._rb_was = False
+            self.app_mode.set("view")
+            self.set_app_mode()
+            return
         self.on_mode()
         if self.mode.get() == "edit" and self.app_mode.get() == "edit" and not self.conf["prefs"].get("edit_help_hide"):
             self.root.after(120, self.edit_help)
@@ -9119,6 +9129,7 @@ class App(PageTools):
                 "memo": "메모를 붙일 곳을 클릭하세요. 기존 메모를 클릭하면 수정/삭제합니다.",
                 "erase": "지울 색칠·도형·메모를 클릭하세요."}
         m = self.mode.get()
+        self._sign_btn_show(m == "edit" and self.app_mode.get() == "edit")
         if m not in TOOL_LABEL:
             return
         if not quiet:
@@ -9129,6 +9140,19 @@ class App(PageTools):
                 f.pack(side="left")
             else:
                 f.pack_forget()
+
+    def _sign_btn_show(self, on):
+        """[✍ 서명] 버튼: 글자수정 도구가 눌려 있을 때만, 글자수정 버튼 바로 오른쪽에"""
+        b = getattr(self, "sign_btn", None)
+        if b is None:
+            return
+        try:
+            if on:
+                b.pack(side="left", padx=(2, 4), after=self.tool_rbs["edit"])
+            else:
+                b.pack_forget()
+        except tk.TclError:
+            pass
 
     def on_move(self, e):
         self.cv.delete("hl")
@@ -9738,7 +9762,7 @@ class App(PageTools):
 
     def do_undo(self):
         if not self.undo:
-            self.status.set("되돌릴 내용이 없습니다.")
+            self.status.set(f"더 뒤로 되돌릴 내용이 없습니다. (처음 상태 · 전체 {len(self.redo)}단계)")
             return
         data, pg = self.undo.pop()
         try:
@@ -9751,11 +9775,13 @@ class App(PageTools):
         self.page_no = pg
         self.dirty = bool(self.undo)
         self.render(goto=pg if self.view == "single" else None)
-        self.status.set("뒤로 되돌렸습니다. (앞으로 되돌리기: Ctrl+Y)")
+        n_ = len(self.undo)
+        self.status.set(f"뒤로 되돌렸습니다 — 전체 {len(self.undo) + len(self.redo)}단계 중 {n_}단계 상태"
+                        + (" (처음 상태)" if n_ == 0 else "") + "  · 앞으로 되돌리기 Ctrl+Y")
 
     def do_redo(self):
         if not self.redo:
-            self.status.set("앞으로 되돌릴 내용이 없습니다.")
+            self.status.set(f"더 앞으로 되돌릴 내용이 없습니다. (가장 최근 상태 · 전체 {len(self.undo)}단계)")
             return
         data, pg = self.redo.pop()
         try:
@@ -9768,7 +9794,9 @@ class App(PageTools):
         self.page_no = pg
         self.dirty = True
         self.render(goto=pg if self.view == "single" else None)
-        self.status.set("앞으로 되돌렸습니다. (뒤로 되돌리기: Ctrl+Z)")
+        n_ = len(self.undo)
+        self.status.set(f"앞으로 되돌렸습니다 — 전체 {len(self.undo) + len(self.redo)}단계 중 {n_}단계 상태"
+                        + (" (가장 최근 상태)" if not self.redo else "") + "  · 뒤로 되돌리기 Ctrl+Z")
 
     def apply_edits(self, page, edits):
         """edits: [(rect, origin, size, color, bold, new_text)] 를 한 페이지에 적용"""
