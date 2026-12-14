@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.18"
+APP_VER = "1.1.19"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -770,7 +770,7 @@ class TreePanel(ttk.Frame):
         if self.scope is None:
             return
         if not self.scope_bar.winfo_ismapped():
-            self.scope_bar.pack(fill="x", pady=(0, 3), before=self.filter)
+            self.scope_bar.pack(fill="x", pady=(0, 3), before=(self.filter if self.filter.winfo_manager() else self.tv))
         p = self.scope()
         if self.scope_all.get() or not p:
             self.scope_lbl.config(text=f"모든 파일의 북마크 {count_items(self.data)}개")
