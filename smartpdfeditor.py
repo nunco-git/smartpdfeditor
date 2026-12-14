@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.20"
+APP_VER = "1.1.21"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -6437,7 +6437,7 @@ class App(PageTools):
             qb.pack(side="left", padx=0)
             Tooltip(qb, tip)
         self.optbox = ttk.Frame(self.toolarea)
-        self.opt = {k: ttk.Frame(self.optbox) for k, _ in TOOLS}
+        self.opt = {k: ttk.Frame(self.toolbtns) for k, _ in TOOLS}   # 펼침메뉴는 눌린 도구 버튼 바로 오른쪽에 붙음
 
         def color_opts(f, current, quick, setter, tip):
             sw = tk.Label(f, width=2, bg=current, relief="groove", cursor="hand2")
@@ -6494,6 +6494,7 @@ class App(PageTools):
             b_.pack(side="left", padx=1)
             Tooltip(b_, tip)
         tbtn("⏮", lambda: self.goto(0), "맨 앞 쪽 (Ctrl+Home)")
+        tbtn("«", lambda: self.goto(max(0, self.page_no - 10)) if self.doc else None, "10쪽 앞으로")
         sbtn("prev", lambda: self.go(-1), "이전 쪽 (PgUp)")
         self.page_var = tk.StringVar(value="0 / 0")
         e = ttk.Entry(nav, textvariable=self.page_var, width=9, justify="center")
@@ -6502,6 +6503,7 @@ class App(PageTools):
         e.bind("<Return>", self.jump)
         Tooltip(e, "쪽 번호를 넣고 Enter (Ctrl+G)")
         sbtn("next", lambda: self.go(1), "다음 쪽 (PgDn)")
+        tbtn("»", lambda: self.goto(min(len(self.doc) - 1, self.page_no + 10)) if self.doc else None, "10쪽 뒤로")
         tbtn("⏭", lambda: self.goto(len(self.doc) - 1) if self.doc else None, "맨 뒤 쪽 (Ctrl+End)")
         ssep()
         sbtn("zoom_out", lambda: self.set_zoom(self.zoom / 1.2), "축소 (Ctrl+-)")
@@ -6751,6 +6753,7 @@ class App(PageTools):
         t.frame = ttk.Frame(self.tabbar, height=1)
         self.tabs.append(t)
         self.tabbar.add(t.frame, text=" " + t.title + " ")
+        self.refresh_tab_labels()
         self.fit_tabs_later()
         self.add_recent(p)
         self.update_recent_menu()
@@ -7038,6 +7041,7 @@ class App(PageTools):
             pass
         if t.frame is not None and self.tabbar.select() != str(t.frame):
             self.tabbar.select(t.frame)
+        self.refresh_tab_labels()
         self.fit_tabs_later()
         self.root.title(f"{t.title} - {APP}" if t.doc else APP)
         if t.doc:
@@ -7175,8 +7179,27 @@ class App(PageTools):
 
     def update_tab_title(self, t):
         if t.frame is not None and t in self.tabs:
-            self.tabbar.tab(t.frame, text=(" ● " if t._dirty else " ") + t.title + " ")
+            self.refresh_tab_labels()
             self.fit_tabs_later()
+
+    TAB_NAME_MAX = 10
+
+    def tab_label(self, t):
+        """탭 글: 고른 탭은 파일 이름 전체, 나머지는 앞 10글자만"""
+        name = t.title
+        if t is not self.tab and len(name) > self.TAB_NAME_MAX:
+            name = name[:self.TAB_NAME_MAX] + "…"
+        return (" ● " if t._dirty else " ") + name + " "
+
+    def refresh_tab_labels(self):
+        for t in self.tabs:
+            if t.frame is not None:
+                try:
+                    txt = self.tab_label(t)
+                    if self.tabbar.tab(t.frame, "text") != txt:
+                        self.tabbar.tab(t.frame, text=txt)
+                except tk.TclError:
+                    pass
 
     def ask_save_tab(self, t):
         """닫기 전 확인. 계속해도 되면 True"""
@@ -9015,14 +9038,14 @@ class App(PageTools):
             self._sign_btn_show(False)
             self.rect_hook = self.click_hook = self._rh = None
             self.cv.delete("sel")
-            self.optbox.pack_forget()
+            for f_ in self.opt.values():
+                f_.pack_forget()
             self.status.set("뷰어 모드: 끌어서 글자 선택 (Ctrl+C 복사 · Ctrl+B 북마크) · 휠 버튼으로 끌면 화면 이동 · "
                             "고치려면 [✎ 편집] (F4)")
         else:
             self.clear_selection()
             if self.mode.get() not in TOOL_LABEL:
                 self.mode.set(self._last_tool)
-            self.optbox.pack(side="left", before=self.quick)      # 펼침메뉴는 용량줄이기 왼쪽
             self.on_mode()
 
     EDIT_HELP = (
@@ -9137,7 +9160,10 @@ class App(PageTools):
         self.cv.delete("hl")
         for k, f in self.opt.items():
             if k == m:
-                f.pack(side="left")
+                try:
+                    f.pack(side="left", padx=(2, 4), after=self.tool_rbs[k])
+                except (KeyError, tk.TclError):
+                    f.pack(side="left")
             else:
                 f.pack_forget()
 
