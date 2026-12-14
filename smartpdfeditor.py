@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.14"
+APP_VER = "1.1.15"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -5971,7 +5971,8 @@ class App(PageTools):
         f = ttk.Frame(dlg, padding=16)
         f.pack(fill="both", expand=True)
         ttk.Label(f, text=f"{APP} 새 버전 v{info['version']}", font=("맑은 고딕", 13, "bold")).pack(anchor="w")
-        ttk.Label(f, text=f"지금 쓰는 버전: v{APP_VER}" + (f"   ·   나온 날: {info['date']}" if info.get("date") else ""),
+        ttk.Label(f, text=f"지금 쓰는 버전: v{APP_VER}" + (f"   ·   나온 날: {info['date']}" if info.get("date") else "")
+                  + (f"\n실행 중인 파일: {os.path.abspath(sys.executable)}" if getattr(sys, "frozen", False) else ""),
                   foreground="#777").pack(anchor="w", pady=(2, 8))
         notes = info.get("notes") or ""
         i = notes.find("### ")
