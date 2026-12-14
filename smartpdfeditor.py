@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.15"
+APP_VER = "1.1.16"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -5851,14 +5851,40 @@ class App(PageTools):
             self.auto_update(info, self.root, _Bt(), _St())
         self.root.after(500, wait)
 
+    def update_fallback(self, reason="", parent=None):
+        """자동 업데이트가 안 될 때: 이유와 함께 [업데이트 파일 받기] 버튼이 있는 창"""
+        old = getattr(self, "_upd_fb", None)
+        try:
+            if old is not None and old.winfo_exists():
+                old.lift()
+                return
+        except tk.TclError:
+            pass
+        w = Popup(parent or self.root)
+        self._upd_fb = w
+        w.title("업데이트 파일 받기")
+        w.transient(self.root)
+        f = ttk.Frame(w, padding=16)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text="자동 업데이트가 되지 않았습니다.", font=("맑은 고딕", 12, "bold")).pack(anchor="w")
+        if reason:
+            ttk.Label(f, text=reason, foreground="#b0412b", wraplength=420, justify="left").pack(anchor="w", pady=(6, 0))
+        ttk.Label(f, text="아래 버튼으로 새 파일을 받아서, 지금 쓰는 프로그램 자리에 바꿔 넣어 주세요.\n"
+                          "(받는 동안 스마트PDF Editor를 먼저 끄면 바꿔 넣기가 쉽습니다.)",
+                  wraplength=420, justify="left").pack(anchor="w", pady=(8, 10))
+        bf = ttk.Frame(f)
+        bf.pack(fill="x")
+        ttk.Button(bf, text="닫기", command=w.destroy).pack(side="right")
+        ttk.Button(bf, text="📥 업데이트 파일 받기",
+                   command=lambda: (webbrowser.open(DOWNLOAD_URL), w.destroy())).pack(side="right", padx=(0, 6))
+        w.bind("<Escape>", lambda e: w.destroy())
+
     def update_onedir(self, info, dlg, btn, status):
         """폴더형(빠른 실행) 설치: 설치 파일을 받아 조용히 덮어 설치. 설치형이 아니면 내려받기 쪽을 안내"""
         tag = info.get("tag") or ("v" + info["version"])
         page = "https://github.com/nunco-git/smartpdfeditor/releases/tag/" + urllib.parse.quote(tag)
         if not os.path.exists(os.path.join(APP_DIR, "unins000.exe")):
-            if messagebox.askyesno(APP, "이 프로그램은 폴더(포터블)로 실행 중이라 자동으로 바꿀 수 없습니다.\n"
-                                   "새 버전 내려받기 쪽을 열까요?\n\n(smartpdfeditor_portable.zip 을 받아 폴더째 덮어쓰세요)", parent=dlg):
-                webbrowser.open(page)
+            self.update_fallback("이 프로그램은 설치형이 아닌 폴더(포터블)로 실행 중이라 자동으로 바꿀 수 없습니다.\n(smartpdfeditor_portable.zip 을 받아 폴더째 덮어쓰세요)", dlg)
             return
         btn.configure(state="disabled")
         status.set("설치 파일을 내려받는 중… (잠시만 기다려 주세요)")
@@ -5882,7 +5908,7 @@ class App(PageTools):
             btn.configure(state="normal")
             status.set("")
             if err:
-                messagebox.showerror(APP, f"자동 업데이트에 실패했습니다.\n{err}\n\n[새 버전 내려받기]로 직접 받아 주세요.", parent=dlg)
+                self.update_fallback(err, dlg)
                 return
             if not messagebox.askyesno(APP, "새 버전을 받았습니다.\n저장하지 않은 내용은 먼저 저장해 주세요.\n"
                                        "지금 업데이트할까요? (끝나면 자동으로 다시 실행됩니다)", parent=dlg):
@@ -5890,13 +5916,13 @@ class App(PageTools):
             try:
                 subprocess.Popen([tmp, "/SILENT", "/CLOSEAPPLICATIONS", "/SUPPRESSMSGBOXES"], creationflags=0x08000000)
             except OSError as e:
-                messagebox.showerror(APP, f"설치 파일을 실행하지 못했습니다.\n{e}", parent=dlg)
+                self.update_fallback(f"설치 파일을 실행하지 못했습니다.\n{e}", dlg)
         threading.Thread(target=work, daemon=True).start()
 
     def auto_update(self, info, dlg, btn, status):
         """새 exe 를 내려받아 현재 exe 자리에 덮어쓰기 (모든 창 종료 → 덮어쓰기 → 다시 실행)"""
         if not getattr(sys, "frozen", False):
-            messagebox.showinfo(APP, "exe 로 실행 중일 때만 자동 업데이트가 됩니다.", parent=dlg)
+            self.update_fallback("exe 로 실행 중일 때만 자동 업데이트가 됩니다.", dlg)
             return
         exe = os.path.abspath(sys.executable)
         if is_onedir():
@@ -5905,8 +5931,7 @@ class App(PageTools):
         base = os.path.splitext(exe)
         new = base[0] + "_update" + base[1]
         if not os.access(os.path.dirname(exe), os.W_OK):
-            messagebox.showwarning(APP, "이 프로그램이 있는 폴더에 쓸 수 없어 자동 업데이트를 못 합니다.\n"
-                                   "[새 버전 내려받기]로 받아 직접 바꿔 주세요.", parent=dlg)
+            self.update_fallback("이 프로그램이 있는 폴더에 쓸 수 없어 자동 업데이트를 못 합니다.", dlg)
             return
         btn.configure(state="disabled")
         status.set("내려받는 중… (잠시만 기다려 주세요)")
@@ -5936,7 +5961,7 @@ class App(PageTools):
             if err:
                 btn.configure(state="normal")
                 status.set("")
-                messagebox.showerror(APP, f"자동 업데이트에 실패했습니다.\n{err}\n\n[새 버전 내려받기]로 직접 받아 주세요.", parent=dlg)
+                self.update_fallback(err, dlg)
                 drop()
                 return
             if not messagebox.askyesno(APP, "새 버전을 받았습니다.\n열려 있는 스마트PDF Editor 창을 모두 닫고 업데이트한 뒤 "
@@ -5958,7 +5983,7 @@ class App(PageTools):
                 self.on_close()
             else:
                 btn.configure(state="normal")
-                messagebox.showerror(APP, "업데이트 프로그램을 실행하지 못했습니다.", parent=dlg)
+                self.update_fallback("업데이트 프로그램을 실행하지 못했습니다.", dlg)
         threading.Thread(target=work, daemon=True).start()
 
     def show_update(self):
@@ -5984,8 +6009,7 @@ class App(PageTools):
             tx.configure(state="disabled")
             tx.pack(fill="both", expand=True)
         ttk.Label(f, text="[⚡ 자동 업데이트] → 열린 창을 모두 닫고, 지금 쓰는 파일 자리에 새 버전을 덮어쓴 뒤 다시 실행합니다.\n"
-                          "직접 하려면 [새 버전 내려받기]로 받은 smartpdfeditor.exe 를 지금 쓰는 파일 자리에 바꿔 넣으세요.\n"
-                          "(설정·즐겨찾기·북마크는 그대로 이어집니다)", foreground="#b0412b",
+                          "(설정·즐겨찾기·북마크는 그대로 이어집니다. 창을 닫으면 나중에 할 수 있습니다. 자동 업데이트가 안 되면 파일 받기 창이 뜹니다.)", foreground="#b0412b",
                   justify="left").pack(anchor="w", pady=(8, 0))
         upd_status = tk.StringVar()
         ttk.Label(f, textvariable=upd_status, foreground="#2b6cb0").pack(anchor="w")
@@ -5994,9 +6018,6 @@ class App(PageTools):
         ab = ttk.Button(bf, text="⚡ 자동 업데이트")             # 맨 오른쪽 (창이 좁아도 잘리지 않게 가장 먼저 놓음)
         ab.configure(command=lambda: self.auto_update(info, dlg, ab, upd_status))
         ab.pack(side="right", padx=(4, 0))
-        ttk.Button(bf, text="새 버전 내려받기", command=lambda: (webbrowser.open(DOWNLOAD_URL), dlg.destroy())).pack(
-            side="right", padx=4)
-        ttk.Button(bf, text="나중에", command=dlg.destroy).pack(side="right")
         dlg.bind("<Escape>", lambda e: dlg.destroy())
 
     # ---------- 사용 통계 ----------
