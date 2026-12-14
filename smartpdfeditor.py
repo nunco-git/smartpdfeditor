@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.16"
+APP_VER = "1.1.17"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -1022,6 +1022,110 @@ class MenuBar(ttk.Frame):
                 l_.configure(bg=bg, fg=fg, activebackground=hot)
             except tk.TclError:
                 pass
+
+
+DATE_CTX_RE = re.compile(r"년|월\s*일|일자|날짜|일시|연도|작성일|신청일|접수일|생년월일|발급일|기준일|기간|\b(19|20)\d{2}\b")
+DATE_FORMATS = (("kor", "2026년 12월 13일"), ("dot", "2026. 12. 13."), ("dash", "2026-12-13"), ("yr", "2026 (연도만)"), ("md", "12월 13일"))
+
+
+def fmt_date(kind, d=None):
+    """날짜를 고른 형식 글자로"""
+    d = d or datetime.date.today()
+    return {"kor": f"{d.year}년 {d.month}월 {d.day}일", "dot": f"{d.year}. {d.month}. {d.day}.",
+            "dash": f"{d.year}-{d.month:02d}-{d.day:02d}", "yr": str(d.year), "md": f"{d.month}월 {d.day}일"}[kind]
+
+
+def guess_date_kind(ctx):
+    """둘레 글자(2025. 3. 5. / 2025-03-05 / 3월 5일 / 연도)를 보고 알맞은 날짜 형식을 고름"""
+    if re.search(r"\d{4}\s*[-/]\s*\d", ctx):
+        return "dash"
+    if re.search(r"\d{4}\s*\.\s*\d", ctx):
+        return "dot"
+    if "월" in ctx and not re.search(r"년|연도|\d{4}", ctx):
+        return "md"
+    if re.search(r"연도|년도", ctx) and not re.search(r"월|일", ctx):
+        return "yr"
+    return "kor"
+
+
+def edit_plan(blk, nlines, hmode, vmode, erase, size, box, left_limit=None):
+    """글자수정 창의 줄 배치: 줄마다 (줄 번호, 글자를 쓸 시작점 y, 가로 정렬 상자 또는 None) 을 돌려줌.
+    blk: 원래 줄들(위→아래), box: (x0, y0, x1, y1) 정렬 기준 상자. erase=False 면 원래 글자는 두고 그 뒤쪽 빈자리에 씀"""
+    first = blk[0]
+    pitch = ((blk[-1]["origin"].y - first["origin"].y) / (len(blk) - 1)) if len(blk) > 1 else first["size"] * 1.3
+    bx0, by0, bx1, by1 = box
+    if not erase:
+        bx0 = max(bx0, max(x["rect"].x1 for x in blk) + 2)           # 원래 글자 뒤쪽 빈자리만
+    if left_limit is not None:
+        bx0 = max(bx0, left_limit)
+    H = (nlines - 1) * pitch + size
+    if vmode == "위":
+        y0 = by0 + size * 0.85
+    elif vmode == "가운데":
+        y0 = (by0 + by1) / 2 - H / 2 + size * 0.8
+    elif vmode == "아래":
+        y0 = by1 - size * 0.2 - (nlines - 1) * pitch
+    else:
+        y0 = first["origin"].y if erase else blk[-1]["origin"].y
+    out = []
+    for k in range(nlines):
+        yk = y0 + pitch * k
+        if hmode in ("왼쪽", "가운데", "오른쪽"):
+            out.append((k, yk, (bx0, bx1, hmode)))
+        elif not erase and k == 0:                                      # 정렬 '그대로' + 이어쓰기: 원래 마지막 글자 바로 뒤
+            out.append((k, yk, (max(x["rect"].x1 for x in blk) + size * 0.3, bx1, "왼쪽")))
+        else:
+            out.append((k, yk, None))
+    return out, pitch
+
+
+def pick_date_popup(parent, on_pick):
+    """달력 창: 날짜를 누르면 on_pick(datetime.date) 호출"""
+    import calendar
+    d = Popup(parent)
+    d.title("달력에서 날짜 고르기")
+    d.transient(parent)
+    d.resizable(False, False)
+    today = datetime.date.today()
+    st = {"y": today.year, "m": today.month}
+    fr = ttk.Frame(d, padding=8)
+    fr.pack()
+    hd = ttk.Frame(fr)
+    hd.pack(fill="x")
+    lbl = ttk.Label(hd, width=14, anchor="center", font=("맑은 고딕", 11, "bold"))
+    grid = ttk.Frame(fr)
+
+    def move(dm):
+        m = st["m"] + dm
+        st["y"] += (m - 1) // 12
+        st["m"] = (m - 1) % 12 + 1
+        draw()
+
+    def pick(day):
+        d.destroy()
+        on_pick(datetime.date(st["y"], st["m"], day))
+
+    def draw():
+        for w in grid.winfo_children():
+            w.destroy()
+        lbl.configure(text=f"{st['y']}년 {st['m']}월")
+        for c, nm in enumerate("일월화수목금토"):
+            ttk.Label(grid, text=nm, anchor="center", foreground="#c0392b" if c == 0 else ("#2b6cb0" if c == 6 else "#555")).grid(row=0, column=c, padx=1, pady=2, sticky="ew")
+        for r, week in enumerate(calendar.Calendar(firstweekday=6).monthdayscalendar(st["y"], st["m"]), start=1):
+            for c, day in enumerate(week):
+                if day:
+                    is_t = (st["y"], st["m"], day) == (today.year, today.month, today.day)
+                    ttk.Button(grid, text=f"[{day}]" if is_t else str(day), width=4, command=lambda dd=day: pick(dd)).grid(row=r, column=c, padx=1, pady=1)
+    ttk.Button(hd, text="◀◀", width=3, command=lambda: move(-12)).pack(side="left")
+    ttk.Button(hd, text="◀", width=3, command=lambda: move(-1)).pack(side="left")
+    lbl.pack(side="left", padx=4)
+    ttk.Button(hd, text="▶", width=3, command=lambda: move(1)).pack(side="left")
+    ttk.Button(hd, text="▶▶", width=3, command=lambda: move(12)).pack(side="left")
+    grid.pack(pady=(6, 0))
+    ttk.Button(fr, text="오늘", command=lambda: (d.destroy(), on_pick(today))).pack(anchor="e", pady=(6, 0))
+    draw()
+    d.bind("<Escape>", lambda e: d.destroy())
+    d.grab_set()
 
 
 class Popup(tk.Toplevel):
@@ -9669,10 +9773,15 @@ class App(PageTools):
                 cands[-1] = ("korea", None, None, fb[2])
             runs = font_runs(text, cands)
             w = sum(r[0][3].text_length(r[1], fontsize=size) for r in runs)
-            maxw = fitz.Rect(rect).width
+            box = ex[2] if len(ex) > 2 else None                 # (x0, x1, 왼쪽|가운데|오른쪽): 이 칸 안에서 정렬
+            maxw = (box[1] - box[0]) if box else fitz.Rect(rect).width
+            size0 = size
             if self.autofit.get() and maxw > 0 and w > maxw * 1.02:
                 size = max(4, size * maxw / w)
             x, y = origin
+            if box:
+                wf = w * size / size0
+                x = box[0] if box[2] == "왼쪽" else (box[0] + (maxw - wf) / 2 if box[2] == "가운데" else box[1] - wf)
             for c, t in runs:
                 nm, fpath, fbuf, fo = c
                 if nm == "cid":
@@ -10429,7 +10538,7 @@ class App(PageTools):
                                                 new, it.get("font"), True)])
                 self.dirty = True
                 self.refresh_pages([p])
-                self.status.set("수정했습니다. (Ctrl+Z 되돌리기, Ctrl+S 저장 · Shift+클릭 = 문단 전체 수정)")
+                self.status.set("수정했습니다. (Ctrl+Z 되돌리기, Ctrl+S 저장 · Shift+클릭 = 문단 전체 수정 · 입력 중 F2 = 정렬·날짜 창)")
             except Exception as ex:
                 messagebox.showerror(APP, f"수정 실패:\n{ex}")
 
@@ -10438,10 +10547,42 @@ class App(PageTools):
         ent.bind("<Return>", commit)
         ent.bind("<KP_Enter>", commit)
         ent.bind("<Escape>", lambda _e: close())
+
+        def more(_e=None):                                   # F2: 정렬·날짜·'내용 삭제 후 입력'이 있는 글자 수정 창으로
+            if st["done"]:
+                return "break"
+            close()
+            self.edit_dialog(it, p)
+            return "break"
+        ent.bind("<F2>", more)
         ent.bind("<FocusOut>", lambda _e: self.root.after(80, commit))
         ent.focus_set()
         ent.select_range(0, "end")
         ent.icursor("end")
+
+    def _edit_box(self, p, blk, allit, it):
+        """글자수정 정렬 기준 상자 (x0, y0, x1, y1): 표의 칸이 있으면 그 칸, 없으면 원래 글자 자리. 같은 줄의 옆 글자는 피함"""
+        r = fitz.Rect(blk[0]["rect"])
+        for x_ in blk[1:]:
+            r |= fitz.Rect(x_["rect"])
+        box = [r.x0, r.y0, r.x1, r.y1]
+        try:
+            cell = self.cell_rect_at(self.doc[p], fitz.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2), lenient=True)
+        except Exception:
+            cell = None
+        if cell is not None and cell.width * cell.height < self.doc[p].rect.width * self.doc[p].rect.height * 0.5:
+            box = [cell.x0 + 2, cell.y0 + 1, cell.x1 - 2, cell.y1 - 1]
+        for x_ in allit:                                       # 같은 줄 옆 글자(예: 이름 옆 '(서명)') 앞에서 끊음
+            if x_ in blk:
+                continue
+            rr = fitz.Rect(x_["rect"])
+            if min(rr.y1, r.y1) - max(rr.y0, r.y0) <= 0.4 * it["size"]:
+                continue
+            if rr.x1 <= r.x0 + 1 and rr.x1 + 1 > box[0]:
+                box[0] = max(box[0], rr.x1 + 1)
+            elif rr.x0 >= r.x1 - 1 and rr.x0 - 1 < box[2]:
+                box[2] = min(box[2], rr.x0 - 1)
+        return tuple(box)
 
     def edit_dialog(self, it, p=None):
         """글자 수정: 누른 글자가 든 문단 전체(여러 줄)를 한 창에 열어서 고침. 줄 수가 같으면 줄마다 제자리에,
@@ -10475,11 +10616,83 @@ class App(PageTools):
                   foreground="#666").pack(anchor="w", pady=(4, 0))
         size_var = tk.DoubleVar(value=round(it["size"], 1))
         row = ttk.Frame(frm)
-        row.pack(fill="x", pady=8)
+        row.pack(fill="x", pady=(8, 2))
         ttk.Label(row, text="글자 크기").pack(side="left")
         ttk.Spinbox(row, from_=4, to=72, increment=0.5, textvariable=size_var, width=6).pack(side="left", padx=4)
         bold_var = tk.BooleanVar(value=it["bold"])
         ttk.Checkbutton(row, text="굵게", variable=bold_var).pack(side="left", padx=8)
+        orig_text = "\n".join(x["text"] for x in blk)
+        er_var = tk.BooleanVar(value=True)
+        er_lbl = {"t": ttk.Label(frm, text="")}
+
+        def on_erase():
+            if er_var.get():
+                txt.delete("1.0", "end")
+                txt.insert("1.0", orig_text)
+                er_lbl["t"].configure(text="")
+            else:
+                txt.delete("1.0", "end")
+                er_lbl["t"].configure(text="원래 글자는 그대로 두고, 아래에 쓴 글자를 그 뒤쪽 빈자리에 더 씁니다.")
+            txt.focus_set()
+        ttk.Checkbutton(frm, text="내용 삭제 후 입력  (끄면 원래 내용은 두고 새 글자만 더 씀)", variable=er_var, command=on_erase).pack(anchor="w")
+        er_lbl["t"].pack(anchor="w")
+        al_h = tk.StringVar(value="그대로")
+        al_v = tk.StringVar(value="그대로")
+        f1 = ttk.Frame(frm)
+        f1.pack(anchor="w", pady=(4, 0))
+        ttk.Label(f1, text="가로 정렬").pack(side="left", padx=(0, 4))
+        for tt in ("그대로", "왼쪽", "가운데", "오른쪽"):
+            ttk.Radiobutton(f1, text=tt, value=tt, variable=al_h).pack(side="left", padx=(0, 6))
+        f2 = ttk.Frame(frm)
+        f2.pack(anchor="w")
+        ttk.Label(f2, text="세로 정렬").pack(side="left", padx=(0, 4))
+        for tt in ("그대로", "위", "가운데", "아래"):
+            ttk.Radiobutton(f2, text=tt, value=tt, variable=al_v).pack(side="left", padx=(0, 6))
+        ttk.Label(frm, text="정렬은 표의 칸(있으면) 또는 원래 글자 자리 안에서, 옆의 다른 글자는 피해서 맞춥니다.", foreground="#666").pack(anchor="w")
+
+        # ---- 날짜 ----
+        r0 = fitz.Rect(blk[0]["rect"])
+        for x_ in blk[1:]:
+            r0 |= fitz.Rect(x_["rect"])
+        near = []
+        for x_ in allit:
+            if x_ in blk:
+                continue
+            rr = fitz.Rect(x_["rect"])
+            same_row = min(rr.y1, r0.y1) - max(rr.y0, r0.y0) > 0.4 * it["size"]
+            if same_row and 0 <= r0.x0 - rr.x1 <= 90:
+                near.append(x_["text"])                        # 왼쪽 이름표
+            elif rr.y1 <= r0.y0 + 2 and r0.y0 - rr.y1 <= 30 and rr.x1 > r0.x0 and rr.x0 < r0.x1:
+                near.append(x_["text"])                        # 바로 위 머리글
+        ctx0 = orig_text + " " + " ".join(near)
+        is_date = bool(DATE_CTX_RE.search(ctx0))
+        dfr = ttk.LabelFrame(frm, text=" 📅 날짜 " + ("(날짜 칸으로 보입니다)" if is_date else ""), padding=(6, 2))
+        dfr.pack(fill="x", pady=(6, 0))
+        kinds = [k for k, _ in DATE_FORMATS]
+        names = [fmt_date(k) if k != "yr" else f"{datetime.date.today().year} (연도만)" for k in kinds]
+        dk = tk.StringVar(value=names[kinds.index(guess_date_kind(ctx0))])
+
+        def put_date(d_=None):
+            s = fmt_date(kinds[names.index(dk.get())], d_)
+            line = txt.get("insert linestart", "insert lineend")
+            mm = re.search(r"(\d{0,4})\s*년\s*(\d{0,2})\s*월\s*(\d{0,2})\s*일", line)
+            if mm and not (mm.group(1) and mm.group(2) and mm.group(3)):             # '    년   월   일' 같은 빈 날짜는 통째로 바꿈
+                txt.delete(f"insert linestart+{mm.start()}c", f"insert linestart+{mm.end()}c")
+                txt.insert(f"insert linestart+{mm.start()}c", s)
+            else:
+                try:
+                    sel = txt.tag_ranges("sel")
+                except tk.TclError:
+                    sel = ()
+                if sel:                                            # 선택된 글자는 새 날짜로 바꿈 (글자를 칠 때와 같음)
+                    txt.delete(sel[0], sel[1])
+                    txt.insert(sel[0], s)
+                else:
+                    txt.insert("insert", s)
+            txt.focus_set()
+        ttk.Button(dfr, text="오늘 날짜", command=lambda: put_date()).pack(side="left")
+        ttk.Combobox(dfr, textvariable=dk, values=names, width=18, state="readonly").pack(side="left", padx=6)
+        ttk.Button(dfr, text="🗓 달력에서 선택", command=lambda: pick_date_popup(dlg, lambda d_: (dlg.grab_set(), put_date(d_)))).pack(side="left")
 
         def ok(_=None):
             new = txt.get("1.0", "end-1c").split("\n")
@@ -10487,25 +10700,49 @@ class App(PageTools):
                 sz = float(size_var.get())
             except (tk.TclError, ValueError):
                 sz = it["size"]
+            hm, vm, erase = al_h.get(), al_v.get(), er_var.get()
             dlg.destroy()
             first = blk[0]
             size_ch = abs(sz - it["size"]) >= 0.05
             bold_ch = bold_var.get() != it["bold"]
-            pitch = ((blk[-1]["origin"].y - first["origin"].y) / (len(blk) - 1)) if len(blk) > 1 else first["size"] * 1.3
+            lay = hm != "그대로" or vm != "그대로"
             edits = []
-            for k in range(max(len(blk), len(new))):
-                old = blk[k] if k < len(blk) else None
-                t = new[k] if k < len(new) else ""
-                if old is not None and t == old["text"] and not size_ch and not bold_ch:
-                    continue
-                if old is not None:
-                    rect, origin, color, font = old["rect"], old["origin"], old["color"], old.get("font")
-                    osz, ob = old["size"], old["bold"]
-                else:
-                    origin = fitz.Point(first["origin"].x, first["origin"].y + pitch * k)
-                    rect = fitz.Rect(first["rect"].x0, origin.y - first["size"], max(x["rect"].x1 for x in blk), origin.y + first["size"] * 0.3)
-                    color, font, osz, ob = first["color"], first.get("font"), first["size"], first["bold"]
-                edits.append((rect, origin, sz if size_ch else osz, color, bold_var.get() if bold_ch else ob, t, font, old is not None))
+            if not erase:                                      # 원래 글자는 두고, 새 글자만 더 씀
+                new = [s for s in new]
+                if not "".join(new).strip():
+                    return
+                box = self._edit_box(p, blk, allit, it)
+                plan, pitch = edit_plan(blk, len(new), hm, vm, False, sz if size_ch else it["size"], box)
+                last = blk[-1]
+                for k, yk, bx in plan:
+                    org = fitz.Point(last["rect"].x1 + it["size"] * 0.3 if bx is None else last["origin"].x, yk)
+                    if bx is None and k > 0:
+                        org = fitz.Point(first["origin"].x, yk)
+                    rect = fitz.Rect(org.x, yk - it["size"], (bx[1] if bx else org.x + 400), yk + it["size"] * 0.3)
+                    edits.append((rect, org, sz if size_ch else it["size"], last["color"], bold_var.get() if bold_ch else last["bold"],
+                                  new[k], last.get("font"), False, bx))
+            else:
+                box = self._edit_box(p, blk, allit, it) if lay else None
+                plan, pitch = edit_plan(blk, len(new), hm, vm, True, sz if size_ch else it["size"], box) if lay else (None, None)
+                if pitch is None:
+                    pitch = ((blk[-1]["origin"].y - first["origin"].y) / (len(blk) - 1)) if len(blk) > 1 else first["size"] * 1.3
+                for k in range(max(len(blk), len(new))):
+                    old = blk[k] if k < len(blk) else None
+                    tx_ = new[k] if k < len(new) else ""
+                    if old is not None and tx_ == old["text"] and not size_ch and not bold_ch and not lay:
+                        continue
+                    if old is not None:
+                        rect, origin, color, font = old["rect"], old["origin"], old["color"], old.get("font")
+                        osz, ob = old["size"], old["bold"]
+                    else:
+                        origin = fitz.Point(first["origin"].x, first["origin"].y + pitch * k)
+                        rect = fitz.Rect(first["rect"].x0, origin.y - first["size"], max(x["rect"].x1 for x in blk), origin.y + first["size"] * 0.3)
+                        color, font, osz, ob = first["color"], first.get("font"), first["size"], first["bold"]
+                    bx = None
+                    if lay and k < len(new):
+                        _k, yk, bx = plan[k]
+                        origin = fitz.Point(origin.x, yk)
+                    edits.append((rect, origin, sz if size_ch else osz, color, bold_var.get() if bold_ch else ob, tx_, font, old is not None, bx))
             if not edits:
                 return
             try:
