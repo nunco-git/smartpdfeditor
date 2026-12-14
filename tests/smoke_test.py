@@ -200,11 +200,11 @@ app.dirty = False
 app.goto(0, 0.5)
 pump(0.2)
 
-step("좁은 창에서 도구줄 두 줄")
+step("좁은 창에서도 도구줄 한 줄 고정")
 app.fit_toolbar()
 pump(0.2)
 in2 = str(app.toolarea.pack_info().get("in")) == str(app.bar2)
-check(in2, "1000px 창에서는 도구 버튼이 둘째 줄로")
+check(not in2, "1000px 창에서도 도구 버튼이 둘째 줄로 내려가지 않음")
 root.geometry("1900x690+0+0")
 pump(0.3)
 app.fit_toolbar()
@@ -568,19 +568,10 @@ fp.refresh()
 bp.refresh()
 shot("8_favorites_x")
 
-step("폴더에서 PDF 찾기 (본문)")
+step("찾기는 이 파일에서만")
 sp = app.search_panel
 app.focus_search("folder")
-check(sp.folder_box.winfo_manager() != "", "폴더 칸 표시")
-sp.folder.set(TMP)
-sp.query.set("Landscape")
-sp.body.set(True)
-sp.start()
-end = time.time() + 30
-while sp.running and time.time() < end:
-    pump(0.1)
-check(not sp.running, "검색 끝남")
-check(len(sp.results) >= 2, f"검색 결과 {len(sp.results)}개")
+check(sp.scope.get() == "file" and sp.folder_box.winfo_manager() == "", "폴더에서 찾기 없음 (항상 이 파일에서)")
 
 step("설정 / 사용방법 / 정보 창")
 root.event_generate("<Motion>", warp=True, x=300, y=200)
