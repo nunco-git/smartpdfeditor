@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.22"
+APP_VER = "1.1.23"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -3298,6 +3298,86 @@ class SearchPanel(ttk.Frame):
         self.app.persist()
 
 
+# ───────────────────────── 쪽 번호·머리글/바닥글: 넣은 글 찾기·지우기 ─────────────────────────
+HF_LAYER = "SmartPDF 쪽번호·머리글·바닥글"        # 넣은 글에 붙이는 표시(PDF 레이어 이름) → 나중에 정확히 찾아 지우고 고칠 수 있음
+HF_NUM_RE = re.compile(r"^[\W_]*(?:제\s*)?\d{1,5}\s*(?:/\s*\d{1,5})?\s*(?:쪽|페이지|[pP])?[\W_]*$")
+
+
+def hf_oc(doc):
+    """쪽 번호·머리글/바닥글 표시용 레이어(OCG)의 번호. 없으면 만든다"""
+    try:
+        for x, d in (doc.get_ocgs() or {}).items():
+            if d.get("name") == HF_LAYER:
+                return x
+        return doc.add_ocg(HF_LAYER, on=True)
+    except Exception:
+        return None
+
+
+def hf_slot(rect, cx, cy):
+    """눈에 보이는 쪽에서 (위/가운데/아래, 왼/가운데/오른) 자리"""
+    v = "top" if cy < rect.height * 0.25 else "bottom" if cy > rect.height * 0.75 else "mid"
+    h = "l" if cx < rect.width / 3 else "r" if cx > rect.width * 2 / 3 else "c"
+    return v, h
+
+
+def hf_find(page, guess=True):
+    """이 쪽에 넣어 둔 쪽번호·머리글/바닥글 목록. 표시가 붙은 것(tagged) + (guess) 표시 없는 옛 쪽번호처럼 보이는 글"""
+    out, taken = [], []
+    rot = page.rotation_matrix
+
+    def mk(text, size, color, origin, bbox_u, tagged):
+        bb = fitz.Rect(bbox_u) * rot
+        bb.normalize()
+        return {"page": page.number, "text": text, "size": float(size or 10), "color": tuple(color or (0, 0, 0)),
+                "origin": fitz.Point(origin) * rot, "bbox_u": fitz.Rect(bbox_u), "bbox": bb,
+                "slot": hf_slot(page.rect, (bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2), "tagged": tagged}
+    try:
+        trace = page.get_texttrace()
+    except Exception:
+        trace = []
+    for s in trace:
+        if s.get("layer") != HF_LAYER:
+            continue
+        ch = s.get("chars") or []
+        txt = "".join(chr(c[0]) for c in ch)
+        if not ch or not txt.strip():
+            continue
+        out.append(mk(txt, s.get("size"), s.get("color"), ch[0][2], s["bbox"], True))
+        taken.append(fitz.Rect(s["bbox"]))
+    if guess:
+        try:
+            blocks = page.get_text("dict")["blocks"]
+        except Exception:
+            blocks = []
+        for b in blocks:
+            for ln in b.get("lines", []) if b.get("type") == 0 else []:
+                sp = ln.get("spans") or []
+                txt = "".join(s["text"] for s in sp).strip()
+                if not txt or len(txt) > 20 or not HF_NUM_RE.match(txt):
+                    continue
+                r = fitz.Rect(ln["bbox"])
+                if any(r.intersects(q) for q in taken):
+                    continue
+                c = sp[0].get("color", 0)
+                it = mk(txt, sp[0].get("size"), ((c >> 16 & 255) / 255, (c >> 8 & 255) / 255, (c & 255) / 255), sp[0].get("origin", (r.x0, r.y1)),
+                        r, False)
+                v, h = it["slot"]
+                if v != "mid" or h != "c":                 # 쪽 가운데에 있는 숫자는 본문일 수 있어 제외
+                    out.append(it)
+    return out
+
+
+def hf_delete(page, items):
+    """찾은 글들을 이 쪽에서 지움 (그 글자만 지우고 그림·도형은 그대로)"""
+    for it in items:
+        page.add_redact_annot(fitz.Rect(it["bbox_u"]) + (0.6, 0.6, -0.6, -0.6))
+    try:
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+    except TypeError:
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+
+
 # ───────────────────────── 앱 ─────────────────────────
 class PageTools:
     """쪽 번호·머리글/바닥글 · 워터마크 · 도장/서명 · 쪽 정리(순서·삭제·복제·끼워 넣기)"""
@@ -3318,7 +3398,7 @@ class PageTools:
             return "helv", None, fitz.Font("helv")
         return get_font(False)
 
-    def _pt_text(self, page, text, anchor, align, size, color, opacity=1.0, angle=0.0, overlay=True):
+    def _pt_text(self, page, text, anchor, align, size, color, opacity=1.0, angle=0.0, overlay=True, oc=None):
         """보이는 쪽(회전 적용) 좌표 anchor=(x, 글자 밑줄 y) 에 글자를 씀. angle = 눈에 보이는 반시계 각도.
         align: 0 왼쪽 / 0.5 가운데 / 1 오른쪽 기준"""
         fname, fpath, fobj = self._pt_font(text)
@@ -3328,6 +3408,8 @@ class PageTools:
         sx, sy = anchor[0] - ux * w * align, anchor[1] - uy * w * align
         pu = fitz.Point(sx, sy) * page.derotation_matrix            # 회전 0 기준 좌표
         kw = dict(fontsize=size, fontname=fname, color=color, overlay=overlay)
+        if oc:
+            kw["oc"] = oc
         if fpath:
             kw["fontfile"] = fpath
         if opacity < 0.999:
@@ -3363,7 +3445,7 @@ class PageTools:
         ttk.Label(frm, text="넣을 글  ( {n}=쪽 번호  {t}=전체 쪽 수  {파일}=파일 이름  {날짜}=오늘 )",
                   foreground="#555").grid(row=0, column=0, columnspan=4, sticky="w")
         vars_ = {}
-        rows = (("바닥글", "bottom"), ("머리글", "top"))
+        rows = (("바닥글", "bottom"), ("머리글", "top"), ("중간글 (쪽 세로 가운데)", "mid"))
         for r_, (nm, key) in enumerate(rows, start=1):
             ttk.Label(frm, text=nm, font=("맑은 고딕", 9, "bold")).grid(row=r_ * 2 - 1, column=0, sticky="w", pady=(6, 0))
             for c_, (pos, lab) in enumerate((("l", "왼쪽"), ("c", "가운데"), ("r", "오른쪽")), start=1):
@@ -3374,7 +3456,7 @@ class PageTools:
                 ttk.Label(f, text=lab, foreground="#666").pack(anchor="w")
                 ttk.Entry(f, textvariable=v, width=16).pack()
         o = ttk.Frame(frm)
-        o.grid(row=5, column=0, columnspan=4, sticky="w", pady=(10, 0))
+        o.grid(row=7, column=0, columnspan=4, sticky="w", pady=(10, 0))
         size_v, start_v, pages_v, mm_v, col_v = tk.StringVar(value="10"), tk.StringVar(value="1"), tk.StringVar(), \
             tk.StringVar(value="12"), tk.StringVar(value="검정")
         ttk.Label(o, text="글자 크기").grid(row=0, column=0, sticky="w")
@@ -3387,15 +3469,20 @@ class PageTools:
         ttk.Label(o, text="넣을 쪽").grid(row=2, column=0, sticky="w", pady=2)
         ttk.Entry(o, textvariable=pages_v, width=22).grid(row=2, column=1, columnspan=3, sticky="w", padx=(4, 0))
         ttk.Label(frm, text="넣을 쪽을 비우면 전체 · 예) 2-  (2쪽부터 끝까지, 이 쪽이 시작 번호가 됨) · 3, 5, 8-10",
-                  foreground="#666").grid(row=6, column=0, columnspan=4, sticky="w", pady=(2, 0))
+                  foreground="#666").grid(row=8, column=0, columnspan=4, sticky="w", pady=(2, 0))
         pv = ttk.Label(frm, text="", foreground="#1a5fb4")
-        pv.grid(row=7, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        pv.grid(row=9, column=0, columnspan=4, sticky="w", pady=(6, 0))
         sample = ttk.Frame(frm)
-        sample.grid(row=8, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        sample.grid(row=10, column=0, columnspan=4, sticky="w", pady=(4, 0))
         for t_ in ("- {n} -", "{n}", "{n} / {t}", "제 {n} 쪽", "{파일}  {n}/{t}"):
             ttk.Button(sample, text=t_, width=10,
                        command=lambda t=t_: [vars_[("bottom", "l")].set(""), vars_[("bottom", "r")].set(""),
                                              vars_[("bottom", "c")].set(t)]).pack(side="left", padx=(0, 3))
+        ttk.Button(sample, text="→ 오른쪽 중간 {n}", width=16,
+                   command=lambda: [v.set("") for v in vars_.values()] + [vars_[("mid", "r")].set("{n}")]).pack(side="left", padx=(6, 0))
+        rep_v = tk.BooleanVar(value=True)
+        ttk.Checkbutton(frm, text="같은 자리에 이 프로그램으로 먼저 넣은 글이 있으면 지우고 바꿔 넣기", variable=rep_v
+                        ).grid(row=11, column=0, columnspan=4, sticky="w", pady=(8, 0))
 
         def get_pages():
             s = pages_v.get().strip()
@@ -3436,21 +3523,179 @@ class PageTools:
             self.push_undo()
             total = len(self.doc)
             margin = mm * 72 / 25.4
+            oc = hf_oc(self.doc)
+            replaced = 0
             for k, idx in enumerate(sorted(pages)):
                 page = self.doc[idx]
                 n = n0 + (idx - min(pages)) if pages_v.get().strip() else idx + n0
                 rr = page.rect
+                if rep_v.get():                                # 같은 자리의 옛 글을 먼저 지움
+                    old = [it for it in hf_find(page, guess=False) if it["slot"] in texts]
+                    if old:
+                        hf_delete(page, old)
+                        replaced += len(old)
                 for (key, pos), t in texts.items():
                     s = fmt(t, n, total)
-                    y = margin + size * 0.8 if key == "top" else rr.height - margin
+                    y = margin + size * 0.8 if key == "top" else rr.height / 2 + size * 0.35 if key == "mid" else rr.height - margin
                     x, al = {"l": (margin, 0), "c": (rr.width / 2, 0.5), "r": (rr.width - margin, 1)}[pos]
-                    self._pt_text(page, s, (x, y), al, size, col)
-            self._pt_finish(pages, f"{len(pages)}쪽에 넣었습니다. (Ctrl+Z 되돌리기)")
+                    self._pt_text(page, s, (x, y), al, size, col, oc=oc)
+            self._pt_finish(pages, f"{len(pages)}쪽에 넣었습니다." + (f" (먼저 넣은 글 {replaced}개는 바꿨습니다)" if replaced else "")
+                            + " (Ctrl+Z 되돌리기)")
         b = ttk.Frame(frm)
-        b.grid(row=9, column=0, columnspan=4, sticky="e", pady=(10, 0))
+        b.grid(row=12, column=0, columnspan=4, sticky="e", pady=(10, 0))
         ttk.Button(b, text="취소", command=dlg.destroy).pack(side="right")
         ttk.Button(b, text="넣기", command=ok).pack(side="right", padx=4)
+        ttk.Button(b, text="넣은 글 지우기·고치기...", command=lambda: [dlg.destroy(), self.hf_manage_dialog()]).pack(side="left")
         dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+
+    def hf_manage_dialog(self):
+        """이미 넣은 쪽 번호·머리글/바닥글을 목록에서 골라 지우거나 고침"""
+        if not self._pt_need_doc():
+            return
+        dlg = Popup(self.root)
+        dlg.title("넣은 쪽 번호 · 머리글/바닥글 지우기·고치기")
+        dlg.transient(self.root)
+        frm = ttk.Frame(dlg, padding=10)
+        frm.pack(fill="both", expand=True)
+        guess_v = tk.BooleanVar(value=True)
+        ttk.Label(frm, text="목록에서 고른 뒤 아래 단추를 누르세요. (여러 개 선택: Ctrl·Shift, 더블클릭: 그 쪽으로 이동)",
+                  foreground="#555").pack(anchor="w")
+        ttk.Checkbutton(frm, text="이 프로그램으로 넣지 않은 옛 쪽번호(숫자만 있는 글)도 함께 찾기", variable=guess_v).pack(anchor="w", pady=(4, 4))
+        tvf = ttk.Frame(frm)
+        tvf.pack(fill="both", expand=True)
+        tv = ttk.Treeview(tvf, columns=("page", "slot", "text", "kind"), show="headings", selectmode="extended", height=14)
+        for c, w, h in (("page", 50, "쪽"), ("slot", 110, "자리"), ("text", 230, "글"), ("kind", 90, "구분")):
+            tv.heading(c, text=h)
+            tv.column(c, width=w, anchor="w" if c == "text" else "center")
+        sb = ttk.Scrollbar(tvf, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        info = ttk.Label(frm, text="", foreground="#1a5fb4")
+        info.pack(anchor="w", pady=(4, 0))
+        found = {}
+        NM = {("top", "l"): "머리글 왼쪽", ("top", "c"): "머리글 가운데", ("top", "r"): "머리글 오른쪽",
+              ("mid", "l"): "중간 왼쪽", ("mid", "c"): "중간 가운데", ("mid", "r"): "중간 오른쪽",
+              ("bottom", "l"): "바닥글 왼쪽", ("bottom", "c"): "바닥글 가운데", ("bottom", "r"): "바닥글 오른쪽"}
+
+        def scan(*_):
+            tv.delete(*tv.get_children())
+            found.clear()
+            self.status.set("넣은 글을 찾는 중…")
+            self.root.update_idletasks()
+            for i in range(len(self.doc)):
+                for it in hf_find(self.doc[i], guess=guess_v.get()):
+                    iid = tv.insert("", "end", values=(i + 1, NM.get(it["slot"], ""), it["text"], "넣은 글" if it["tagged"] else "옛 쪽번호?"))
+                    found[iid] = it
+            info.config(text=f"모두 {len(found)}개" if found else "찾은 글이 없습니다. (이 프로그램으로 넣은 글에만 표시가 붙습니다)")
+            self.status.set("")
+        guess_v.trace_add("write", scan)
+
+        def picked(all_=False):
+            ids = tv.get_children() if all_ else tv.selection()
+            return [found[i] for i in ids if i in found]
+
+        def do_delete(all_=False):
+            its = picked(all_)
+            if not its:
+                messagebox.showinfo(APP, "지울 글을 목록에서 골라주세요.", parent=dlg)
+                return
+            if not messagebox.askyesno(APP, f"{len(its)}개를 지울까요?  (Ctrl+Z 로 되돌릴 수 있습니다)", parent=dlg):
+                return
+            self.push_undo()
+            by = {}
+            for it in its:
+                by.setdefault(it["page"], []).append(it)
+            for pn, l in by.items():
+                hf_delete(self.doc[pn], l)
+            self._pt_finish(sorted(by), f"{len(its)}개를 지웠습니다. (Ctrl+Z 되돌리기)")
+            scan()
+
+        def do_edit():
+            its = sorted(picked(), key=lambda x: x["page"])
+            if not its:
+                messagebox.showinfo(APP, "고칠 글을 목록에서 골라주세요.", parent=dlg)
+                return
+            first = its[0]
+            m = re.search(r"\d+", first["text"])
+            tmpl = first["text"]
+            if m:
+                tmpl = tmpl[:m.start()] + "{n}" + tmpl[m.end():]
+                m2 = re.search(r"\d+", tmpl[m.start() + 3:])
+                if m2 and int(m2.group()) == len(self.doc):
+                    s0 = m.start() + 3 + m2.start()
+                    tmpl = tmpl[:s0] + "{t}" + tmpl[s0 + len(m2.group()):]
+            n_first = int(m.group()) if m else first["page"] + 1
+            ed = Popup(dlg)
+            ed.title("고치기")
+            ed.transient(dlg)
+            ed.resizable(False, False)
+            f = ttk.Frame(ed, padding=10)
+            f.pack()
+            ttk.Label(f, text=f"고른 {len(its)}개를 아래 내용으로 바꿉니다.   ( {{n}}=쪽 번호  {{t}}=전체 쪽 수  {{파일}}  {{날짜}} )",
+                      foreground="#555").grid(row=0, column=0, columnspan=4, sticky="w")
+            text_v, size_v, n_v, col_v = tk.StringVar(value=tmpl), tk.StringVar(value=f"{first['size']:g}"), tk.StringVar(value=str(n_first)), \
+                tk.StringVar(value="그대로")
+            ttk.Label(f, text="바꿀 글").grid(row=1, column=0, sticky="w", pady=(8, 2))
+            ttk.Entry(f, textvariable=text_v, width=34).grid(row=1, column=1, columnspan=3, sticky="w", pady=(8, 2))
+            ttk.Label(f, text="글자 크기").grid(row=2, column=0, sticky="w")
+            ttk.Entry(f, textvariable=size_v, width=6).grid(row=2, column=1, sticky="w")
+            ttk.Label(f, text="색").grid(row=2, column=2, sticky="e", padx=(10, 4))
+            ttk.Combobox(f, textvariable=col_v, values=["그대로"] + list(PageTools.HF_COLORS), width=8, state="readonly").grid(row=2, column=3, sticky="w")
+            ttk.Label(f, text=f"{first['page'] + 1}쪽 글의 {{n}} 번호").grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            ttk.Entry(f, textvariable=n_v, width=6).grid(row=3, column=2, sticky="w", pady=(6, 0))
+
+            def apply():
+                try:
+                    size = float(size_v.get())
+                    nf = int(n_v.get())
+                except ValueError:
+                    messagebox.showwarning(APP, "숫자를 확인해주세요.", parent=ed)
+                    return
+                if not text_v.get().strip():
+                    messagebox.showwarning(APP, "바꿀 글을 입력해주세요.", parent=ed)
+                    return
+                ed.destroy()
+                self.push_undo()
+                oc = hf_oc(self.doc)
+                total = len(self.doc)
+                by = {}
+                for it in its:
+                    by.setdefault(it["page"], []).append(it)
+                for pn, l in by.items():
+                    hf_delete(self.doc[pn], l)
+                for it in its:
+                    page = self.doc[it["page"]]
+                    s = (text_v.get().replace("{n}", str(nf + it["page"] - first["page"])).replace("{t}", str(total))
+                         .replace("{파일}", os.path.splitext(os.path.basename(self.path or ""))[0])
+                         .replace("{날짜}", datetime.date.today().strftime("%Y-%m-%d")))
+                    bb, h = it["bbox"], it["slot"][1]
+                    x, al = (bb.x0, 0) if h == "l" else (bb.x1, 1) if h == "r" else ((bb.x0 + bb.x1) / 2, 0.5)
+                    col = it["color"] if col_v.get() == "그대로" else PageTools.HF_COLORS.get(col_v.get(), (0, 0, 0))
+                    self._pt_text(page, s, (x, it["origin"].y), al, size, col, oc=oc)
+                self._pt_finish(sorted(by), f"{len(its)}개를 고쳤습니다. (Ctrl+Z 되돌리기)")
+                scan()
+            bb_ = ttk.Frame(f)
+            bb_.grid(row=4, column=0, columnspan=4, sticky="e", pady=(10, 0))
+            ttk.Button(bb_, text="취소", command=ed.destroy).pack(side="right")
+            ttk.Button(bb_, text="고치기", command=apply).pack(side="right", padx=4)
+            ed.bind("<Escape>", lambda e: ed.destroy())
+            ed.grab_set()
+
+        def go(_=None):
+            sel = tv.selection()
+            if sel and sel[0] in found:
+                self.goto(found[sel[0]]["page"])
+        tv.bind("<Double-1>", go)
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(8, 0))
+        ttk.Button(b, text="닫기", command=dlg.destroy).pack(side="right")
+        ttk.Button(b, text="선택한 것 고치기...", command=do_edit).pack(side="left")
+        ttk.Button(b, text="선택한 것 지우기", command=do_delete).pack(side="left", padx=4)
+        ttk.Button(b, text="전부 지우기", command=lambda: do_delete(True)).pack(side="left")
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        scan()
         dlg.grab_set()
 
     # ───────── 3. 워터마크 ─────────
@@ -6314,6 +6559,7 @@ class App(PageTools):
         pm.add_separator()
         pm.add_command(label="쪽 정리 (순서 바꾸기·삭제·복제·끼워 넣기)...", command=self.organize_dialog)
         pm.add_command(label="쪽 번호 · 머리글/바닥글 넣기...", command=self.headfoot_dialog)
+        pm.add_command(label="넣은 쪽 번호 · 머리글/바닥글 지우기·고치기...", command=self.hf_manage_dialog)
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
         mb.add_cascade(label="페이지", menu=pm)

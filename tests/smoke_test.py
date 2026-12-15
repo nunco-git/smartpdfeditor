@@ -906,6 +906,20 @@ S.ask_password = _old_ask
 app.dirty = False
 app.close_tab(app.tab)
 
+step("쪽 번호 · 중간글 · 넣은 글 찾기·지우기")
+d_hf = fitz.open()
+for _i in range(2):
+    d_hf.new_page(width=595, height=842)
+oc_hf = S.hf_oc(d_hf)
+check(oc_hf and S.hf_oc(d_hf) == oc_hf, "표시 레이어는 한 번만 만들어짐")
+for _i, _p in enumerate(d_hf):
+    app._pt_text(_p, str(_i + 1), (595 - 34, 421 + 3.5), 1, 10, (0, 0, 0), oc=oc_hf)        # 오른쪽 중간
+    app._pt_text(_p, f"- {_i + 1} -", (297, 808), 0.5, 10, (0, 0, 0), oc=oc_hf)             # 아래 가운데
+_f0 = S.hf_find(d_hf[0], guess=False)
+check(sorted((i["text"], i["slot"]) for i in _f0) == [("- 1 -", ("bottom", "c")), ("1", ("mid", "r"))], f"넣은 글 찾기·자리 구분 {_f0}")
+S.hf_delete(d_hf[0], [i for i in _f0 if i["slot"] == ("mid", "r")])
+check([i["text"] for i in S.hf_find(d_hf[0], guess=False)] == ["- 1 -"] and "- 1 -" in d_hf[0].get_text().replace("\n", " "),
+      "오른쪽 중간 글만 지워지고 아래 글은 남음")
 step("종료")
 for t in app.tabs:
     t._dirty = False
