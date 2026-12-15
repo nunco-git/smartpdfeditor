@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.23"
+APP_VER = "1.1.24"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -1780,6 +1780,94 @@ def install_ime_fix(root):
 
 # ───────────────────────── 글꼴 ─────────────────────────
 _font_cache = {}
+
+def scan_find_line(page, pt, SC=2.0):
+    """스캔(그림으로 된) 쪽에서 pt 둘레의 글자 한 줄을 잉크 자국으로 찾음 → 쪽 좌표 fitz.Rect, 못 찾으면 None
+    (글자 인식 없이: 누른 자리에서 가까운 줄을 위·아래로 넓히고, 좌우는 글자 사이 틈이 크면 끊음)"""
+    clip = fitz.Rect(pt.x - 320, pt.y - 45, pt.x + 320, pt.y + 45) & page.rect
+    if clip.width < 8 or clip.height < 8:
+        return None
+    pix = page.get_pixmap(matrix=fitz.Matrix(SC, SC), clip=clip, colorspace=fitz.csGRAY, alpha=False)
+    W, H, sm = pix.width, pix.height, pix.samples
+    if W * H != len(sm) or W < 8 or H < 8:
+        return None
+    sx, sy = W / clip.width, H / clip.height
+    smp = sorted(sm[::7])
+    bg = smp[len(smp) // 2]
+    if bg < 140:                                             # 어두운 바탕은 제외
+        return None
+    thr = bg - 70
+    mask = sm.translate(bytes(1 if v < thr else 0 for v in range(256)))
+    rows = [sum(mask[r * W:(r + 1) * W]) for r in range(H)]
+
+    def has(r):
+        return 0 <= r < H and rows[r] >= 2
+    cy = int((pt.y - clip.y0) * sy)
+    r0 = -1
+    for k in range(int(14 * sy) + 1):
+        if has(cy + k):
+            r0 = cy + k
+            break
+        if has(cy - k):
+            r0 = cy - k
+            break
+    if r0 < 0:
+        return None
+    gap = max(1, int(1.2 * sy))
+    top = bot = r0
+    m = 0
+    for r in range(r0, -1, -1):
+        if has(r):
+            top, m = r, 0
+        else:
+            m += 1
+            if m > gap:
+                break
+    m = 0
+    for r in range(r0, H):
+        if has(r):
+            bot, m = r, 0
+        else:
+            m += 1
+            if m > gap:
+                break
+    bh = (bot - top + 1) / sy
+    if bh < 3 or bh > 70:
+        return None
+    cols = [1 if any(mask[top * W + q:bot * W + q + 1:W]) else 0 for q in range(W)]
+    mg = max(bh * 0.9, 6) * sx
+    cx = (pt.x - clip.x0) * sx
+    segs, a, last = [], -1, -1
+    for q in range(W):
+        if cols[q]:
+            if a < 0:
+                a = last = q
+            elif q - last > mg:
+                segs.append((a, last))
+                a = last = q
+            else:
+                last = q
+    if a >= 0:
+        segs.append((a, last))
+    best, bd = None, 1e9
+    for s0, s1 in segs:
+        dd = s0 - cx if cx < s0 else cx - s1 if cx > s1 else 0
+        if dd < bd:
+            best, bd = (s0, s1), dd
+    if best is None or bd > 24 * sx:
+        return None
+    pad = 1.5
+    return fitz.Rect(clip.x0 + best[0] / sx - pad, clip.y0 + top / sy - pad,
+                     clip.x0 + (best[1] + 1) / sx + pad, clip.y0 + (bot + 1) / sy + pad) & page.rect
+
+
+def scan_line_style(page, rect, SC=2.0):
+    """rect 둘레의 배경색·글자색 (scan_style 을 이 영역만 그려서 씀)"""
+    clip = (fitz.Rect(rect) + (-8, -8, 8, 8)) & page.rect
+    pix = page.get_pixmap(matrix=fitz.Matrix(SC, SC), clip=clip, colorspace=fitz.csRGB, alpha=False)
+    r = fitz.Rect(rect.x0 - clip.x0, rect.y0 - clip.y0, rect.x1 - clip.x0, rect.y1 - clip.y0)
+    return scan_style(pix, r, pix.width / max(1e-6, clip.width))
+
 
 def scan_style(pix, rect, scale):
     """스캔 그림(pix, 배율 scale)에서 rect(pt) 주변 배경색과 글자색을 추정. 반환 (배경 RGB 0~1, 글자 RGB 0~1)"""
@@ -6051,6 +6139,7 @@ class App(PageTools):
         self.unit = tk.StringVar(value=pr.get("unit", "line"))
         self.autofit = tk.BooleanVar(value=pr.get("autofit", True))
         self.keep_font = tk.BooleanVar(value=pr.get("keep_font", True))
+        self.edit_clear_first = tk.BooleanVar(value=False)     # 글자수정: 기존 내용을 지운 채 입력창을 열기
         self.panel_on = tk.BooleanVar(value=pr.get("panel", True))
         self.mode = tk.StringVar(value="edit")
         self.mark_color = pr.get("mark_color", "#ffe600")
@@ -6702,6 +6791,9 @@ class App(PageTools):
                                  self.set_color, "지금 색칠 색 (누르면 색상표)")
         sb = self.sign_btn = ttk.Button(self.toolbtns, text="✍ 서명", width=7, command=self.sign_start)   # 글자수정 버튼 바로 오른쪽에 나타남
         Tooltip(sb, "손글씨 서명 — 서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열립니다. (서명 칸은 보라색 ✍ 로 표시되어 바로 눌러도 됩니다)")
+        ec = ttk.Checkbutton(self.opt["edit"], text="기존 내용 삭제 후 입력", variable=self.edit_clear_first)
+        ec.pack(side="left", padx=(6, 0))
+        Tooltip(ec, "켜면 글자를 클릭할 때마다 기존 내용이 지워진 상태로 입력창이 열려 바로 새 내용을 쓸 수 있습니다. (Enter만 누르면 지우기만, Esc = 취소)")
         hf = self.opt["hide"]
         ttk.Label(hf, text="덮는 색").pack(side="left", padx=(6, 2))
         hc = ttk.Combobox(hf, textvariable=self.hide_fill, values=list(HIDE_FILLS), width=5, state="readonly")
@@ -9702,6 +9794,8 @@ class App(PageTools):
                 if r.width > 4 and r.height > 4:
                     if self._ffm_page_is_form(p) and self._ffm_free_entry(p, rect=r):
                         return                                  # 신청서 쪽: 끈 범위에도 바로 입력
+                    if self._scan_line_edit(p, rect=r):
+                        return                                  # 스캔(그림) 쪽: 끈 범위를 덮고 새 글자
                     self.cell_input(p, rect=r)
                 return
             it = self.hit_pt(p, pt)
@@ -9725,8 +9819,9 @@ class App(PageTools):
                     self.edit_dialog(it, p)
                 else:
                     self.inline_edit(it, p)
-            else:                                          # 글자 없는 곳 클릭 → 그 칸에 글자 넣기
-                self.cell_input(p, pt=pt)
+            else:                                          # 글자 없는 곳 클릭 → 스캔(그림) 쪽이면 그 줄 고치기, 아니면 그 칸에 글자 넣기
+                if not self._scan_line_edit(p, pt=pt):
+                    self.cell_input(p, pt=pt)
         elif mode in ("mark", "hide"):
             it = self.hit_pt(p, pt)
             if it:
@@ -10844,6 +10939,46 @@ class App(PageTools):
         res, _ = build(0, 1)
         return res
 
+    def _scan_line_edit(self, p, pt=None, rect=None):
+        """글자가 없는 그림(스캔) 쪽: 누른 줄(또는 끈 범위)을 그림에서 찾아 그 자리에서 바로 고침. 했으면 True"""
+        try:
+            pg = self.doc[p]
+            if pg.rotation or len(self.items_for(p)) >= 4:
+                return False
+            box = fitz.Rect(rect) if rect is not None else scan_find_line(pg, pt)
+            if box is None or box.is_empty:
+                return False
+            bg, ink = scan_line_style(pg, box)
+        except Exception:
+            return False
+        h = box.height
+        it = {"rect": box, "origin": (box.x0, box.y1 - h * 0.25), "size": max(4.0, (h - 3) * 0.95), "color": 0, "bold": False,
+              "text": "", "font": None, "scan": True, "bg": bg, "ink": ink}
+        self.inline_edit(it, p)
+        return True
+
+    def _scan_replace(self, pg, rect, text, bg, ink):
+        """그림 쪽의 rect 를 배경색으로 덮고 새 글자를 씀 (text 가 비면 덮기만 = 지우기)"""
+        r = fitz.Rect(rect)
+        h = r.height
+        pg.draw_rect(fitz.Rect(r.x0 - 1.0, r.y0 - 0.5, r.x1 + 1.0, r.y1 + 0.5), color=None, fill=bg, overlay=True)
+        if not text:
+            return
+        fb = get_font(False)
+        size = max(4.0, (h - 3) * 0.95)
+        if fb[1] is None and all(ord(c) < 0x2E80 for c in text):
+            f_name, f_file, f_obj = "helv", None, fitz.Font("helv")
+        else:
+            f_name, f_file, f_obj = fb
+        tl = f_obj.text_length(text, fontsize=size)
+        room = max(r.width, pg.rect.width - r.x0 - 14)
+        if tl > room > 0:
+            size = max(4.0, size * room / tl)
+        kw = dict(fontsize=size, fontname=f_name, color=ink, overlay=True)
+        if f_file:
+            kw["fontfile"] = f_file
+        pg.insert_text(fitz.Point(r.x0, r.y1 - h * 0.25), text, **kw)
+
     def inline_edit(self, it, p):
         """팝업 없이 화면의 그 자리에서 바로 고침 (엔터=적용, Esc=취소, 다른 곳 클릭=적용)"""
         old = getattr(self, "_inl", None)
@@ -10855,7 +10990,10 @@ class App(PageTools):
         ent = tk.Entry(self.cv, font=(fam, -px, "bold" if it["bold"] else "normal"), relief="solid", bd=1,
                        bg="#fffde7", fg="#000000", highlightthickness=1, highlightbackground="#2b6cb0",
                        insertbackground="#000")
-        ent.insert(0, it["text"])
+        clear_first = bool(it.get("scan")) or self.edit_clear_first.get()      # 기존 내용 삭제 후 입력: 빈 입력칸으로 시작
+        ent.insert(0, "" if clear_first else it["text"])
+        if clear_first:
+            self.status.set("기존 내용이 지워진 상태로 입력합니다. 새 내용을 쓰고 Enter (Enter만 = 지우기만, Esc = 취소)")
         wpx = max(60, int(x1 - x0) + px * 3)
         win = self.cv.create_window(x0 - 2, y0 - 2, window=ent, anchor="nw", width=wpx, height=int(y1 - y0) + 6)
         st = {"done": False}
@@ -10869,12 +11007,24 @@ class App(PageTools):
             except tk.TclError:
                 pass
 
-        def commit(_=None):
+        def commit(_=None, explicit=False):
             if st["done"]:
                 return
             new = ent.get()
             close()
-            if new == it["text"]:
+            if clear_first and not new.strip() and not explicit:
+                return                                        # 빈 채로 다른 곳을 눌렀을 땐 취소 (실수로 지워지지 않게)
+            if new == it["text"] and not (explicit and (it.get("scan") or (clear_first and it["text"]))):
+                return
+            if it.get("scan"):
+                try:
+                    self.push_undo()
+                    self._scan_replace(self.doc[p], it["rect"], new, it["bg"], it["ink"])
+                    self.dirty = True
+                    self.refresh_pages([p])
+                    self.status.set("수정했습니다. (Ctrl+Z 되돌리기, Ctrl+S 저장)")
+                except Exception as ex:
+                    messagebox.showerror(APP, f"수정 실패:\n{ex}")
                 return
             try:
                 self.push_undo()
@@ -10888,8 +11038,8 @@ class App(PageTools):
 
         st["commit"] = commit
         self._inl = st
-        ent.bind("<Return>", commit)
-        ent.bind("<KP_Enter>", commit)
+        ent.bind("<Return>", lambda _e: commit(explicit=True))
+        ent.bind("<KP_Enter>", lambda _e: commit(explicit=True))
         ent.bind("<Escape>", lambda _e: close())
 
         def more(_e=None):                                   # F2: 정렬·날짜·'내용 삭제 후 입력'이 있는 글자 수정 창으로
