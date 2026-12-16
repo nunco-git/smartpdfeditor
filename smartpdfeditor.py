@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.24"
+APP_VER = "1.1.25"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -542,7 +542,7 @@ LASTPAGE_MAX = 300
 
 # ───────────────────────── 설정 ─────────────────────────
 def default_conf():
-    return {"version": 1, "favorites": [], "bookmarks": [], "recent": [], "recent_time": {}, "last_page": {},
+    return {"version": 1, "favorites": [], "bookmarks": [], "bm_sync": {}, "recent": [], "recent_time": {}, "last_page": {},
             "prefs": {"zoom": 1.3, "view": "cont", "fit": "width", "unit": "line", "autofit": True, "panel": True, "geometry": "1200x820"}}
 
 
@@ -1230,6 +1230,56 @@ def open_pdf(src, password=None):
         d.close()
         return plain
     return d
+
+
+BM_TITLE = "북마크 (스마트공)"      # 폰·웹 PDF편집기와 같은 이름 — PDF 목차 안의 이 묶음이 북마크
+
+
+def _bm_split(toc):
+    """get_toc 결과에서 북마크 묶음 위치 (시작, 끝) — 없으면 None"""
+    for i, e in enumerate(toc):
+        if e[0] == 1 and e[1] == BM_TITLE:
+            j = i + 1
+            while j < len(toc) and toc[j][0] > 1:
+                j += 1
+            return i, j
+    return None
+
+
+def read_pdf_bm(doc):
+    """PDF 안에 저장된 북마크 → [(쪽(0부터), 이름)]"""
+    try:
+        toc = doc.get_toc(simple=True)
+    except Exception:
+        return []
+    sp = _bm_split(toc)
+    out = []
+    if sp:
+        for lvl, title, pg in toc[sp[0] + 1:sp[1]]:
+            if pg >= 1:
+                out.append((pg - 1, re.sub(r"^\d+쪽\s*", "", title or "").strip()))
+    return out
+
+
+def write_pdf_bm(doc, marks):
+    """북마크 [(쪽, 이름)]을 PDF 목차의 '북마크 (스마트공)' 묶음으로 저장 (원래 목차는 그대로). 실패해도 저장은 계속"""
+    try:
+        toc = doc.get_toc(simple=False)
+        sp = _bm_split(toc)
+        if not marks and not sp:
+            return False
+        if sp:
+            del toc[sp[0]:sp[1]]
+        if marks:
+            n = len(doc)
+            toc.append([1, BM_TITLE, 1 if n else -1, {"collapse": False}])
+            for pg, name in sorted(marks, key=lambda m: m[0]):
+                if 0 <= pg < n:
+                    toc.append([2, f"{pg + 1}쪽 {name}".strip(), pg + 1])
+        doc.set_toc(toc)
+        return True
+    except Exception:
+        return False
 
 
 def open_pdf_ask(src, name, parent):
@@ -7091,6 +7141,11 @@ class App(PageTools):
         t = DocTab()
         t.doc, t.path, t.password = doc, p, pw
         t.page_no = page if 0 <= page < len(doc) else 0
+        try:
+            if not doc.needs_pass:
+                self.import_bookmarks(doc, p)
+        except Exception:
+            pass
         t.frame = ttk.Frame(self.tabbar, height=1)
         self.tabs.append(t)
         self.tabbar.add(t.frame, text=" " + t.title + " ")
@@ -7657,6 +7712,7 @@ class App(PageTools):
         p = self.path
         tmp = os.path.join(os.path.dirname(p), f".~{os.path.basename(p)}.{os.getpid()}.tmp")
         try:
+            self.embed_bookmarks(self.doc, p)
             data = self.doc.tobytes(garbage=3, deflate=True, **self.enc_args())   # 감춘 글자 등이 파일에 남지 않게 통째로 다시 씀
             with open(tmp, "wb") as f:                          # 임시 파일에 다 쓴 뒤 바꿔치기 → 도중에 실패해도 원본 안전
                 f.write(data)
@@ -7835,6 +7891,8 @@ class App(PageTools):
                 messagebox.showwarning(APP, "그 파일은 다른 탭에서 열려 있습니다. 그 탭을 닫은 뒤 다시 해 주세요.")
                 return False
         try:
+            if self.path:
+                self.embed_bookmarks(self.doc, self.path)
             self.doc.save(p, garbage=3, deflate=True, **self.enc_args())
         except Exception as ex:
             messagebox.showerror(APP, f"저장 실패:\n{ex}")
@@ -8606,6 +8664,46 @@ class App(PageTools):
         else:
             p = self.path
         return {"type": "file", "name": os.path.basename(p), "path": p, "added": time.time()}
+
+    def file_marks(self, path):
+        """이 파일에 걸린 북마크 [(쪽, 이름)]"""
+        key = os.path.normcase(os.path.abspath(path))
+        return [(int(n.get("page", 0)), n.get("name", "")) for n, _ in iter_items(self.conf["bookmarks"])
+                if n.get("type") == "mark" and n.get("path") and os.path.normcase(os.path.abspath(n["path"])) == key]
+
+    def embed_bookmarks(self, doc, path):
+        """저장 직전: 이 파일의 북마크를 PDF 안에도 넣음 (폰·웹 PDF편집기, 다른 PDF 프로그램에서도 보임)"""
+        if not path:
+            return
+        marks = self.file_marks(path)
+        if write_pdf_bm(doc, marks):
+            sig = "|".join(f"{a}:{b}" for a, b in sorted(marks))
+            self.conf.setdefault("bm_sync", {})[os.path.normcase(os.path.abspath(path))] = sig
+
+    def import_bookmarks(self, doc, path):
+        """파일을 열 때: 폰·웹 PDF편집기에서 PDF 안에 저장한 북마크를 북마크 목록에 합침 (이미 같은 것이 있으면 건너뜀)"""
+        marks = read_pdf_bm(doc)
+        key = os.path.normcase(os.path.abspath(path))
+        sig = "|".join(f"{a}:{b}" for a, b in sorted(marks))
+        sync = self.conf.setdefault("bm_sync", {})
+        if not marks or sync.get(key) == sig:       # 이미 가져왔거나 이 프로그램이 저장한 그대로면 건너뜀 (지운 북마크가 되살아나지 않게)
+            return 0
+        have = {(int(n.get("page", 0)), n.get("name", "")) for n, _ in iter_items(self.conf["bookmarks"])
+                if n.get("type") == "mark" and n.get("path") and os.path.normcase(os.path.abspath(n["path"])) == key}
+        room = self.limit("bm_max") - count_items(self.conf["bookmarks"])
+        add = 0
+        for pg, name in marks:
+            if (pg, name) in have or add >= room:
+                continue
+            self.conf["bookmarks"].append({"type": "mark", "name": name or f"{pg + 1}쪽", "path": path, "page": pg,
+                                           "added": time.time()})
+            add += 1
+        sync[key] = sig
+        while len(sync) > 500:
+            sync.pop(next(iter(sync)))
+        if add:
+            self.status.set(f"파일 안에 저장된 북마크 {add}개를 가져왔습니다.")
+        return add
 
     def open_favorite(self, node):
         self.open_path(node["path"])
