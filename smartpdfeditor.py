@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.28"
+APP_VER = "1.1.29"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -543,7 +543,7 @@ LASTPAGE_MAX = 300
 # ───────────────────────── 설정 ─────────────────────────
 def default_conf():
     return {"version": 1, "favorites": [], "bookmarks": [], "bm_sync": {}, "recent": [], "recent_time": {}, "last_page": {},
-            "prefs": {"zoom": 1.3, "view": "cont", "fit": "width", "unit": "line", "autofit": True, "panel": True, "geometry": "1200x820"}}
+            "prefs": {"zoom": 1.3, "view": "cont", "fit": "width", "unit": "span", "autofit": False, "edit_defaults_v": 2, "panel": True, "geometry": "1200x820"}}
 
 
 def load_conf():
@@ -6211,8 +6211,9 @@ class App(PageTools):
         self.redo = []
         self.dirty = False
         self.img = None
-        self.unit = tk.StringVar(value=pr.get("unit", "line"))
-        self.autofit = tk.BooleanVar(value=pr.get("autofit", True))
+        new_def = pr.get("edit_defaults_v", 0) >= 2            # 1.1.29: 글자 모양이 안 바뀌는 쪽이 기본 (조각 단위, 크기조정 끔). 옛 설정은 한 번만 새 기본값으로
+        self.unit = tk.StringVar(value=pr.get("unit", "span") if new_def else "span")
+        self.autofit = tk.BooleanVar(value=pr.get("autofit", False) if new_def else False)
         self.keep_font = tk.BooleanVar(value=pr.get("keep_font", True))
         self.edit_clear_first = tk.BooleanVar(value=False)     # 글자수정: 기존 내용을 지운 채 입력창을 열기
         self.panel_on = tk.BooleanVar(value=pr.get("panel", True))
@@ -6618,8 +6619,8 @@ class App(PageTools):
         em.add_command(label="찾아 바꾸기...", accelerator="Ctrl+H", command=self.find_replace)
         em.add_separator()
         em.add_command(label="글자 수정 단위", state="disabled")
-        em.add_radiobutton(label="    줄 단위", value="line", variable=self.unit, command=self.reload_items)
-        em.add_radiobutton(label="    조각 단위", value="span", variable=self.unit, command=self.reload_items)
+        em.add_radiobutton(label="    줄 단위 (한 줄 통째로 · 첫 글자 모양으로 통일됨)", value="line", variable=self.unit, command=self.reload_items)
+        em.add_radiobutton(label="    조각 단위 (글꼴·크기·굵기가 같은 묶음별 · 모양 유지, 권장)", value="span", variable=self.unit, command=self.reload_items)
         em.add_checkbutton(label="새 글자가 길면 크기조정", variable=self.autofit)
         em.add_command(label="쪽 전체 글자 목록으로 편집...", command=self.page_edit_dialog)
         em.add_command(label="스캔본 글자 고치기 (현재 쪽)...", command=self.scan_edit_dialog)
@@ -6867,12 +6868,36 @@ class App(PageTools):
         sb = self.sign_btn = ttk.Button(self.toolbtns, text="✍ 서명", width=7, command=self.sign_start)   # 글자수정 버튼 바로 오른쪽에 나타남
         Tooltip(sb, "손글씨 서명 — 서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열립니다. (서명 칸은 보라색 ✍ 로 표시되어 바로 눌러도 됩니다)")
         ttk.Style().configure("Small.TCheckbutton", font=("맑은 고딕", 8), padding=0)
-        ecf = ttk.Frame(self.opt["edit"])                     # 두 줄로 쌓아서 글자 크기를 줄여 배치
+        ecf = ttk.Frame(self.opt["edit"])                     # 두 줄 체크박스: 높이를 PDF병합 등 아래 메뉴 버튼과 같게 고정 (도구를 바꿀 때 화면이 출렁이지 않게)
         ecf.pack(side="left", padx=(6, 0))
-        ec = ttk.Checkbutton(ecf, text="기존 내용 삭제 후 입력", variable=self.edit_clear_first, style="Small.TCheckbutton")
+        _bg = self.tcolor("bg") or ttk.Style().lookup("TFrame", "background") or self.root.cget("bg")
+        _ck = dict(font=("맑은 고딕", 8), bg=_bg, activebackground=_bg, bd=0, highlightthickness=0, padx=0, pady=0, anchor="w")
+        ec = tk.Checkbutton(ecf, text="기존 내용 삭제 후 입력", variable=self.edit_clear_first, **_ck)
+        af = tk.Checkbutton(ecf, text="새 글자가 길면 크기조정", variable=self.autofit, **_ck)
+        self.themed_checks = [ec, af]
         ec.pack(side="top", anchor="w")
-        af = ttk.Checkbutton(ecf, text="새 글자가 길면 크기조정", variable=self.autofit, style="Small.TCheckbutton")
         af.pack(side="top", anchor="w")
+        ecf.update_idletasks()
+        try:
+            _f8 = tkfont.Font(font=("맑은 고딕", 8))
+            _tw = max(_f8.measure("기존 내용 삭제 후 입력"), _f8.measure("새 글자가 길면 크기조정")) + 26
+        except Exception:
+            _tw = 0
+        ecw = max(ec.winfo_reqwidth(), af.winfo_reqwidth(), _tw) + 6
+        ec.pack_forget()
+        af.pack_forget()
+        ec.place(x=0, rely=0.0, relheight=0.5, width=ecw)
+        af.place(x=0, rely=0.5, relheight=0.5, width=ecw)
+
+        def fix_edit_row_h():
+            try:
+                self.root.update_idletasks()
+                ecf.configure(width=ecw, height=max(30, self.quick.winfo_reqheight()))
+            except tk.TclError:
+                pass
+        fix_edit_row_h()
+        self.root.after(300, fix_edit_row_h)
+        self.assign_top_styles(ecf)
         Tooltip(af, "켜면 새 글자가 원래 자리보다 길 때, 오른쪽 빈 자리를 먼저 쓰고 그래도 모자라면 글자 크기를 줄입니다. 끄면 원래 크기를 그대로 유지합니다. ([편집] 메뉴와 같은 설정)")
         Tooltip(ec, "켜면 글자를 클릭할 때마다 기존 내용이 지워진 상태로 입력창이 열려 바로 새 내용을 쓸 수 있습니다. (Enter만 누르면 지우기만, Esc = 취소)")
         hf = self.opt["hide"]
@@ -7959,7 +7984,7 @@ class App(PageTools):
         for t in self.tabs:
             self.remember_page(t)
         pr = self.conf["prefs"]
-        pr.update(zoom=round(self.zoom, 3), unit=self.unit.get(), autofit=self.autofit.get(), keep_font=self.keep_font.get(),
+        pr.update(edit_defaults_v=2, zoom=round(self.zoom, 3), unit=self.unit.get(), autofit=self.autofit.get(), keep_font=self.keep_font.get(),
                   panel=self.panel_on.get(), geometry=self.root.geometry(),
                   mark_color=self.mark_color, hide_fill=self.hide_fill.get(),
                   view=self.view, fit=self.fit.get(), shape_kind=self.shape_kind.get(),
@@ -8426,6 +8451,12 @@ class App(PageTools):
         if self._top_dark:
             hot = "#4a4a50"
         self.menubar.recolor(top_bg, top_fg, hot)
+        for w in getattr(self, "themed_checks", []):         # 글자수정 옵션 체크박스(tk 위젯)도 도구줄 색으로
+            try:
+                w.configure(bg=top_bg, activebackground=top_bg, fg=top_fg, activeforeground=top_fg,
+                            selectcolor="#3a3a40" if self._top_dark else "white")
+            except tk.TclError:
+                pass
         for w, is_link in self.themed_labels:
             try:
                 w.configure(bg=top_bg)
@@ -8833,8 +8864,8 @@ class App(PageTools):
             self.conf["last_page"] = dict(data.get("last_page", {}))
             pr = data.get("prefs", {})
             if pr:
-                self.unit.set(pr.get("unit", self.unit.get()))
-                self.autofit.set(pr.get("autofit", self.autofit.get()))
+                self.unit.set(pr.get("unit", self.unit.get()) if pr.get("edit_defaults_v", 0) >= 2 else self.unit.get())
+                self.autofit.set(pr.get("autofit", self.autofit.get()) if pr.get("edit_defaults_v", 0) >= 2 else self.autofit.get())
                 self.zoom = float(pr.get("zoom", self.zoom))
                 if pr.get("view") in VIEW_COLS:
                     self.view = pr["view"]
