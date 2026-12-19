@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.30"
+APP_VER = "1.1.31"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -1078,6 +1078,72 @@ def edit_plan(blk, nlines, hmode, vmode, erase, size, box, left_limit=None):
         else:
             out.append((k, yk, None))
     return out, pitch
+
+
+# ───────── 날짜·생년월일·주민등록번호·전화번호 칸: 종류 판단과 자동 서식 ─────────
+KIND_NAMES = {"date": "날짜", "birth": "생년월일", "rrn": "주민등록번호", "phone": "전화·휴대폰번호"}
+KIND_LABEL_RE = (
+    ("rrn", re.compile(r"주민\s*(등록)?\s*번호|외국인\s*등록\s*번호|주민번호")),
+    ("birth", re.compile(r"생\s*년\s*월\s*일|생일|출생|생년")),
+    ("phone", re.compile(r"전화|휴대\s*(폰|전화)|핸드폰|핸폰|연락처|모바일|팩스|FAX|Fax|fax|TEL|Tel|tel|H\.?\s?P|Mobile")),
+    ("date", re.compile(r"일자|날짜|일시|작성일|신청일|접수일|발급일|기준일|제출일|\d?\s*년\s*월\s*일|확인일|작성\s*년월일")),
+)
+
+
+def guess_input_kind(label="", text=""):
+    """입력칸의 종류를 이름표(label)와 칸 안 글(text)로 추정 → date/birth/rrn/phone/None. 칸 안 글 모양이 더 믿을 만함"""
+    t = (text or "").strip()
+    if re.fullmatch(r"\d{6}\s*[-\u2212]\s*[1-8*]\d{0,6}\**", t):
+        return "rrn"
+    if re.fullmatch(r"(0\d{1,2}|1[568]\d\d)[-. )]*\d{3,4}([-. ]*\d{4})?", t):
+        return "phone"
+    lab = re.sub(r"\s+", "", label or "")
+    for k, rx in KIND_LABEL_RE:
+        if rx.search(label or "") or rx.search(lab):
+            return k
+    if re.fullmatch(r"(19|20)\d\d\s*[-./년]\s*\d{1,2}\s*[-./월]\s*\d{1,2}\s*(일|\.)?", t):
+        return "date"
+    return None
+
+
+def fmt_phone(raw):
+    """숫자만 골라 전화번호 모양으로: 02-123-4567 / 010-1234-5678 / 031-123-4567 / 1588-1234"""
+    dg = re.sub(r"\D", "", raw or "")[:11]
+    if not dg:
+        return ""
+    if not dg.startswith("0") and dg[:2] in ("15", "16", "18") and len(dg) <= 8:
+        return dg[:4] + ("-" + dg[4:] if len(dg) > 4 else "")
+    a = 2 if dg.startswith("02") else (3 if dg.startswith("0") else 0)
+    head, r = dg[:a], dg[a:]
+    if len(r) <= 4:
+        parts = [head, r]
+    elif len(r) <= 7:
+        parts = [head, r[:3], r[3:]]
+    else:
+        parts = [head, r[:-4], r[-4:]]
+    return "-".join(x for x in parts if x)
+
+
+def fmt_rrn(raw):
+    dg = re.sub(r"\D", "", raw or "")[:13]
+    return dg[:6] + ("-" + dg[6:] if len(dg) > 6 else "")
+
+
+def fmt_birth(raw, sep=".", final=False):
+    """생년월일: 19750312 → 1975.03.12 (진행 중에는 19/20으로 시작할 때만 바꾸고, 6자리 750312 는 입력을 마칠 때 1975.03.12 로)"""
+    dg = re.sub(r"\D", "", raw or "")
+    if final and len(dg) == 6:
+        yy = int(dg[:2])
+        dg = ("20" if yy <= datetime.date.today().year % 100 else "19") + dg
+    if not (dg[:2] in ("19", "20") or final):
+        return raw
+    dg = dg[:8]
+    out = dg[:4]
+    if len(dg) > 4:
+        out += sep + dg[4:6]
+    if len(dg) > 6:
+        out += sep + dg[6:8]
+    return out
 
 
 def pick_date_popup(parent, on_pick):
@@ -5711,6 +5777,134 @@ class PageTools:
         self._ffm_open_entry(p, f)
         return True
 
+    def attach_smart_input(self, ent, kind_xy, ctx_label="", initial="", hold=None):
+        """입력칸(Entry)에 날짜·생년월일·주민등록번호·전화번호 자동 서식을 붙임.
+        kind_xy=(x, y_아래): 캔버스에서 도우미 줄을 둘 자리. 우클릭으로 종류를 바꿀 수 있고(칸 이름표별로 기억),
+        돌려주는 객체의 final() 이 입력을 마칠 때의 글자(6자리 생년월일 → 8자리 등)"""
+        pr = self.conf["prefs"]
+        keyname = re.sub(r"[\s:：()（）*]", "", ctx_label or "")[:30]
+        saved = (pr.get("field_kinds") or {}).get(keyname) if keyname else None
+        st = {"kind": guess_input_kind(ctx_label, initial), "bar": None, "win": None}
+        if saved == "none":
+            st["kind"] = None
+        elif saved in KIND_NAMES:
+            st["kind"] = saved
+        ctx = (ctx_label or "") + " " + (initial or "")
+
+        def sep():
+            return "-" if guess_date_kind(ctx) == "dash" else "."
+
+        def fmt(final=False):
+            k, t = st["kind"], ent.get()
+            if k == "phone":
+                return fmt_phone(t)
+            if k == "rrn":
+                return fmt_rrn(t)
+            if k == "birth":
+                return fmt_birth(t, sep(), final)
+            if k == "date" and final and re.fullmatch(r"\d{8}", t.strip()):
+                d_ = datetime.date(int(t[:4]), int(t[4:6]), int(t[6:8])) if 1 <= int(t[4:6]) <= 12 and 1 <= int(t[6:8]) <= 31 else None
+                return fmt_date(guess_date_kind(ctx), d_) if d_ else t
+            return t
+
+        def reformat(_e=None):
+            if st["kind"] in ("phone", "rrn", "birth"):
+                if _e is not None and _e.keysym in ("Left", "Right", "Home", "End", "Shift_L", "Shift_R", "Control_L", "Control_R", "Tab", "Return", "Escape"):
+                    return
+                new = fmt()
+                if new != ent.get():
+                    ent.delete(0, "end")
+                    ent.insert(0, new)
+                    ent.icursor("end")
+
+        def set_text(t):
+            ent.delete(0, "end")
+            ent.insert(0, t)
+            ent.icursor("end")
+            ent.focus_set()
+
+        def held(fn):
+            def run():
+                if hold:
+                    hold(True)
+                try:
+                    fn()
+                finally:
+                    if hold:
+                        self.root.after(250, lambda: hold(False))
+            return run
+
+        def pick_cal():
+            pick_date_popup(self.root, lambda d_: (set_text(fmt_date(guess_date_kind(ctx), d_)), hold and hold(False)))
+
+        def rebuild_bar():
+            if st["win"] is not None:
+                try:
+                    self.cv.delete(st["win"])
+                    st["bar"].destroy()
+                except tk.TclError:
+                    pass
+                st["win"] = st["bar"] = None
+            k = st["kind"]
+            if not k:
+                return
+            bar = tk.Frame(self.cv, bg="#fff3cd", bd=1, relief="solid")
+            tk.Label(bar, text=KIND_NAMES[k] + " 칸", bg="#fff3cd", fg="#7a5b00", font=("맑은 고딕", 9, "bold")).pack(side="left", padx=(4, 2))
+            if k == "date":
+                for nm, dd in (("오늘", 0), ("어제", -1), ("내일", 1)):
+                    tk.Button(bar, text=nm, takefocus=0, font=("맑은 고딕", 9), padx=6, pady=0,
+                              command=lambda dd=dd: set_text(fmt_date(guess_date_kind(ctx), datetime.date.today() + datetime.timedelta(days=dd)))).pack(side="left", padx=1, pady=1)
+                tk.Button(bar, text="📅 달력", takefocus=0, font=("맑은 고딕", 9), padx=6, pady=0, command=held(pick_cal)).pack(side="left", padx=1, pady=1)
+            else:
+                tk.Label(bar, text={"phone": "숫자만 쓰면 하이픈이 들어갑니다", "rrn": "숫자 13자리만 쓰세요", "birth": "19750312 → 1975.03.12"}[k],
+                         bg="#fff3cd", fg="#555", font=("맑은 고딕", 9)).pack(side="left", padx=2)
+            tk.Label(bar, text="(우클릭 = 종류 바꾸기)", bg="#fff3cd", fg="#999", font=("맑은 고딕", 8)).pack(side="left", padx=(2, 4))
+            st["bar"] = bar
+            st["win"] = self.cv.create_window(kind_xy[0], kind_xy[1] + 2, window=bar, anchor="nw")
+            ent.bind("<Destroy>", lambda _e: self._smart_bar_gone(st), add="+")
+
+        def choose(k):
+            keys = pr.setdefault("field_kinds", {})
+            if keyname:
+                keys[keyname] = k if k else "auto"
+                save_conf(self.conf)
+            st["kind"] = None if k in (None, "none", "auto") else k
+            if k == "auto":
+                st["kind"] = guess_input_kind(ctx_label, initial)
+            rebuild_bar()
+            reformat()
+            ent.focus_set()
+
+        def menu(ev):
+            m = tk.Menu(ent, tearoff=0)
+            for k, nm in (("auto", "자동으로 판단"), ("date", "날짜"), ("birth", "생년월일 (1975.03.12)"), ("rrn", "주민등록번호 (123456-1234567)"),
+                          ("phone", "전화·휴대폰번호 (010-1234-5678)"), ("none", "일반 글자 (자동 서식 없음)")):
+                m.add_command(label=("● " if (st["kind"] or "none") == k else "   ") + nm, command=lambda k=k: choose(k))
+            if hold:
+                hold(True)
+                m.bind("<Unmap>", lambda _e: self.root.after(250, lambda: hold(False)))
+            m.tk_popup(ev.x_root, ev.y_root)
+            return "break"
+
+        ent.bind("<KeyRelease>", reformat, add="+")
+        ent.bind("<Button-3>", menu, add="+")
+        rebuild_bar()
+
+        class _SI:
+            kind = property(lambda _s: st["kind"])
+            bar_buttons = staticmethod(lambda: sum(1 for w in st["bar"].winfo_children() if w.winfo_class() == "Button") if st["bar"] is not None else 0)
+            final = staticmethod(lambda: fmt(True))
+        return _SI()
+
+    def _smart_bar_gone(self, st):
+        try:
+            if st.get("win") is not None:
+                self.cv.delete(st["win"])
+            if st.get("bar") is not None:
+                st["bar"].destroy()
+        except tk.TclError:
+            pass
+
     def _ffm_open_entry(self, p, f):
         st = self._ffm_state()
         x0, y0, x1, y1 = self.page_to_canvas_rect(p, f["rect"])
@@ -5720,6 +5914,7 @@ class PageTools:
                        highlightthickness=2, highlightbackground="#2b6cb0", insertbackground="#000")
         win = self.cv.create_window(x0, y0, window=ent, anchor="nw", width=max(40, int(x1 - x0)), height=max(int(y1 - y0), px + 8))
         e = {"ent": ent, "win": win, "done": False}
+        si = self.attach_smart_input(ent, (x0, y1), f.get("label", ""), f.get("initial", ""))
         if f.get("initial"):
             ent.insert(0, f["initial"])
             ent.select_range(0, "end")
@@ -5729,7 +5924,7 @@ class PageTools:
         def commit(go_next=False):
             if e["done"]:
                 return
-            txt = ent.get()
+            txt = si.final()
             e["done"] = True
             st["entry"] = None
             try:
@@ -11164,6 +11359,24 @@ class App(PageTools):
             kw["fontfile"] = f_file
         pg.insert_text(fitz.Point(r.x0, r.y1 - h * 0.25), text, **kw)
 
+    def near_label_text(self, it, p):
+        """고치는 글자의 이름표: 같은 줄 왼쪽 글자와 바로 위 머리글 (날짜·전화번호 칸인지 알아내는 데 씀)"""
+        try:
+            r0 = fitz.Rect(it["rect"])
+            near = []
+            for x_ in self.items_for(p):
+                if x_ is it:
+                    continue
+                rr = fitz.Rect(x_["rect"])
+                same_row = min(rr.y1, r0.y1) - max(rr.y0, r0.y0) > 0.4 * it["size"]
+                if same_row and 0 <= r0.x0 - rr.x1 <= 90:
+                    near.append(x_["text"])
+                elif rr.y1 <= r0.y0 + 2 and r0.y0 - rr.y1 <= 30 and rr.x1 > r0.x0 and rr.x0 < r0.x1:
+                    near.append(x_["text"])
+            return " ".join(near)
+        except Exception:
+            return ""
+
     def inline_edit(self, it, p):
         """팝업 없이 화면의 그 자리에서 바로 고침 (엔터=적용, Esc=취소, 다른 곳 클릭=적용)"""
         old = getattr(self, "_inl", None)
@@ -11181,7 +11394,9 @@ class App(PageTools):
             self.status.set("기존 내용이 지워진 상태로 입력합니다. 새 내용을 쓰고 Enter (Enter만 = 지우기만, Esc = 취소)")
         wpx = max(60, int(x1 - x0) + px * 3)
         win = self.cv.create_window(x0 - 2, y0 - 2, window=ent, anchor="nw", width=wpx, height=int(y1 - y0) + 6)
-        st = {"done": False}
+        st = {"done": False, "hold": False}
+        near_ = self.near_label_text(it, p) if len(it["text"]) <= 30 else ""        # 긴 문장은 이름표로 종류를 짐작하지 않음
+        si = self.attach_smart_input(ent, (x0 - 2, y1 + 4), near_, it["text"], hold=lambda v: st.__setitem__("hold", v))
 
         def close():
             st["done"] = True
@@ -11195,7 +11410,7 @@ class App(PageTools):
         def commit(_=None, explicit=False):
             if st["done"]:
                 return
-            new = ent.get()
+            new = si.final()
             close()
             if clear_first and not new.strip() and not explicit:
                 return                                        # 빈 채로 다른 곳을 눌렀을 땐 취소 (실수로 지워지지 않게)
@@ -11234,7 +11449,7 @@ class App(PageTools):
             self.edit_dialog(it, p)
             return "break"
         ent.bind("<F2>", more)
-        ent.bind("<FocusOut>", lambda _e: self.root.after(80, commit))
+        ent.bind("<FocusOut>", lambda _e: self.root.after(80, lambda: None if st.get("hold") else commit()))
         ent.focus_set()
         ent.select_range(0, "end")
         ent.icursor("end")
