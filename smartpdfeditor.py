@@ -253,9 +253,10 @@ def stats_call(url, method, body):
     """Firebase REST 호출 한 번. 실패하면 예외 — 부르는 쪽에서 조용히 넘깁니다."""
     net_request(url, method, {"Content-Type": "application/json", "User-Agent": f"smartpdfeditor/{APP_VER}"},
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
+RECOVER_DIR = os.path.join(CONF_DIR, "recovery")          # 자동 복구: 수정 중인 문서의 임시 사본
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.35"
+APP_VER = "1.2.0"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -1459,6 +1460,7 @@ def page_sizes_fast(doc):
     return out
 
 
+REC_EVERY_MS = 30_000        # 자동 복구 사본을 만드는 주기
 MAX_PAGE_PIXELS = 25_000_000     # 한 쪽 그림의 최대 화소 수 (약 5000×5000). 넘으면 메모리 부족·멈춤 → 배율을 낮춰 그림
 
 
@@ -2980,6 +2982,137 @@ VIEW_HELP = {
 
 
 # ───────────────────────── 탭 하나 = 문서 하나 ─────────────────────────
+def pid_alive(pid):
+    """그 번호의 프로그램이 아직 실행 중인지 (복구 파일이 다른 창의 것인지 갑자기 꺼진 것인지 구분)"""
+    try:
+        pid = int(pid)
+        if pid <= 0:
+            return False
+        if sys.platform == "win32":
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)       # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            code = ctypes.c_ulong()
+            ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+            ctypes.windll.kernel32.CloseHandle(h)
+            return bool(ok) and code.value == 259                           # STILL_ACTIVE
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError, ImportError, AttributeError):
+        return False
+
+
+# ───────── 개인정보 찾기 (한 번에 가리기) ─────────
+_D = r"(?<![\d])"          # 앞에 숫자가 붙어 있지 않을 것
+_DE = r"(?![\d])"          # 뒤에 숫자가 붙어 있지 않을 것
+# (키, 이름, 글자 모양, 일부만 가릴 때 가릴 묶음 번호(정규식 group), 기본으로 켬)
+PII_TYPES = (
+    ("rrn", "주민·외국인등록번호", _D + r"\d{6}\s*[-\u2212]\s*(?P<part>[1-8]\d{6})" + _DE, True),
+    ("rrn13", "하이픈 없는 주민번호(13자리)", _D + r"\d{6}(?P<part>[1-8]\d{6})" + _DE, True),
+    ("mobile", "휴대폰번호", _D + r"01[016789][-.\s]?\d{3,4}[-.\s]?(?P<part>\d{4})" + _DE, True),
+    ("phone", "일반 전화번호", _D + r"0(?:2|[3-6][1-5])[-.\s]?\d{3,4}[-.\s]?(?P<part>\d{4})" + _DE, True),
+    ("email", "이메일", r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}", True),
+    ("card", "카드번호", _D + r"\d{4}[-\s]\d{4}[-\s]\d{4}[-\s]\d{4}" + _DE, True),
+    ("account", "계좌번호(추정)", _D + r"\d{2,6}-\d{2,6}-\d{2,8}(?:-\d{1,4})?" + _DE, True),
+    ("birth", "생년월일 (글자 뒤 날짜)", r"생\s*년\s*월\s*일\s*[:：]?\s*(?P<part>(?:19|20)\d\d\s*[.\-/년]\s*\d{1,2}\s*[.\-/월]\s*\d{1,2}\s*(?:일|\.)?)", True),
+    ("car", "자동차 번호", _D + r"\d{2,3}\s?[가-힣]\s?\d{4}" + _DE, False),
+)
+PII_NAMES = {k: n for k, n, _r, _d in PII_TYPES}
+
+
+def find_pii(page, kinds, partial=(), words=()):
+    """쪽에서 개인정보를 찾음 → [{"kind","text","rect"(가릴 자리),"rects"}]
+    kinds: PII_TYPES 키 모음, partial: 일부만 가릴 키(주민번호 뒷 7자리·전화번호 뒤 4자리), words: 직접 적은 낱말"""
+    hits, taken = [], []
+    with unrotated(page):
+        try:
+            raw = page.get_text("rawdict")
+        except Exception:
+            return hits
+        for b in raw.get("blocks", []):
+            if b.get("type") != 0:
+                continue
+            for ln in b.get("lines", []):
+                chars = [c for sp in ln.get("spans", []) for c in sp.get("chars", [])]
+                if not chars:
+                    continue
+                text = "".join(c["c"] for c in chars)
+
+                def rect_of(a, z):
+                    rs = [fitz.Rect(c["bbox"]) for c in chars[a:z] if c["c"].strip()]
+                    if not rs:
+                        return None
+                    r = rs[0]
+                    for x in rs[1:]:
+                        r |= x
+                    return r
+                for key, _nm, rx, _df in PII_TYPES:
+                    if key not in kinds:
+                        continue
+                    for m in re.finditer(rx, text):
+                        a, z = m.span()
+                        if any(a < tz and ta < z for ta, tz, tl in taken if tl is ln):
+                            continue                                # 이미 다른 종류로 찾은 자리
+                        if key == "account" and (re.fullmatch(r"\d{3}-\d{2}-\d{5}", m.group(0)) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", m.group(0))):
+                            continue                                # 사업자등록번호·날짜는 계좌가 아님
+                        ga, gz = (m.span("part") if (key in partial and "part" in m.groupdict() and m.group("part")) else (a, z))
+                        if key == "birth":
+                            ga, gz = m.span("part")
+                        r = rect_of(ga, gz)
+                        if r is None:
+                            continue
+                        taken.append((a, z, ln))
+                        hits.append({"kind": key, "text": m.group(0), "rect": r})
+                for w in words:
+                    w = (w or "").strip()
+                    if not w:
+                        continue
+                    i = text.find(w)
+                    while i >= 0:
+                        r = rect_of(i, i + len(w))
+                        if r is not None:
+                            hits.append({"kind": "word", "text": w, "rect": r})
+                        i = text.find(w, i + len(w))
+    return hits
+
+
+# ───────── 내 정보 (신청서 칸 자동 채우기) ─────────
+MY_INFO_DEFAULT = ("성명", "생년월일", "휴대폰", "전화", "이메일", "주소", "소속", "직위")
+MY_INFO_ALIAS = {
+    "성명": r"성\s*명|이\s*름|신청인|작성자|담당자|대표자|확인자|본인",
+    "생년월일": r"생\s*년\s*월\s*일|생일",
+    "휴대폰": r"휴대|핸드폰|핸폰|모바일|H\.?\s?P|연락처",
+    "전화": r"전화|T\s?E\s?L|연락처",
+    "이메일": r"이메일|e-?mail|메일",
+    "주소": r"주\s*소|소재지|거주지",
+    "소속": r"소\s*속|기\s*관|부\s*서|단\s*체|근무처",
+    "직위": r"직\s*위|직\s*급|직\s*책",
+    "주민등록번호": r"주민",
+}
+
+
+def my_info_items(conf):
+    """저장된 내 정보 → [{"name","value"}] (값이 있는 것만)"""
+    return [x for x in (conf.get("prefs", {}).get("my_info") or []) if (x.get("name") or "").strip() and (x.get("value") or "").strip()]
+
+
+def my_info_match(items, label):
+    """이름표(label)에 어울리는 내 정보 → 항목 목록 (가까운 순서)"""
+    lab = re.sub(r"\s+", "", label or "")
+    if not lab:
+        return []
+    out = []
+    for x in items:
+        nm = re.sub(r"\s+", "", x["name"])
+        rx = MY_INFO_ALIAS.get(nm)
+        if (rx and (re.search(rx, label or "", re.I) or re.search(rx, lab, re.I))) or (not rx and nm and nm in lab):
+            out.append(x)
+    # 이름표와 이름이 그대로 같은 것을 앞으로 (연락처 → 휴대폰·전화 둘 다 후보)
+    out.sort(key=lambda x: 0 if re.sub(r"\s+", "", x["name"]) in lab else 1)
+    return out
+
+
 class DocTab:
     def __init__(self):
         self.doc = None
@@ -3962,6 +4095,253 @@ class PageTools:
         dlg.grab_set()
 
     # ───────── 3. 워터마크 ─────────
+    # ───────── 내 정보 ─────────
+    def my_info_dialog(self):
+        """내 정보(성명·연락처 등) 저장 — 신청서 칸에 한 번에 넣을 때 씀"""
+        pr = self.conf["prefs"]
+        dlg = Popup(self.root)
+        dlg.title("내 정보 편집")
+        dlg.transient(self.root)
+        frm = ttk.Frame(dlg, padding=10)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="자주 쓰는 내 정보를 적어 두세요. 신청서 칸을 입력할 때 [내 정보 ▾] 로 바로 넣거나,\n[편집 → 내 정보로 이 쪽 채우기]로 한꺼번에 채웁니다.", justify="left").pack(anchor="w")
+        ttk.Label(frm, text="※ 이 컴퓨터의 설정 파일에 그대로 저장됩니다. 주민번호·계좌번호는 공용 PC에서는 적지 마세요.", foreground="#b03030").pack(anchor="w", pady=(2, 6))
+        rows_f = ttk.Frame(frm)
+        rows_f.pack(anchor="w")
+        ttk.Label(rows_f, text="항목 이름").grid(row=0, column=0, sticky="w")
+        ttk.Label(rows_f, text="내용").grid(row=0, column=1, sticky="w")
+        rows = []
+        cur = [dict(x) for x in (pr.get("my_info") or [])]
+        have = {x.get("name") for x in cur}
+        for nm in MY_INFO_DEFAULT:
+            if nm not in have:
+                cur.append({"name": nm, "value": ""})
+
+        def add_row(x):
+            r = len(rows) + 1
+            nv, vv = tk.StringVar(value=x.get("name", "")), tk.StringVar(value=x.get("value", ""))
+            e1 = ttk.Entry(rows_f, textvariable=nv, width=12)
+            e2 = ttk.Entry(rows_f, textvariable=vv, width=44)
+            e1.grid(row=r, column=0, pady=1, padx=(0, 6))
+            e2.grid(row=r, column=1, pady=1)
+            rows.append((nv, vv, e1, e2))
+        for x in cur:
+            add_row(x)
+        bf = ttk.Frame(frm)
+        bf.pack(fill="x", pady=(8, 0))
+
+        def save():
+            out = []
+            for nv, vv, _a, _b in rows:
+                if nv.get().strip() and vv.get().strip():
+                    out.append({"name": nv.get().strip(), "value": vv.get().strip()})
+            pr["my_info"] = out
+            save_conf(self.conf)
+            self.status.set(f"내 정보 {len(out)}개를 저장했습니다.")
+            dlg.destroy()
+        ttk.Button(bf, text="＋ 항목 추가", command=lambda: add_row({})).pack(side="left")
+        ttk.Button(bf, text="취소", command=dlg.destroy).pack(side="right")
+        ttk.Button(bf, text="저장", command=save).pack(side="right", padx=6)
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        self.my_info_state = {"rows": rows, "save": save, "dlg": dlg}
+
+    def my_info_fill_dialog(self):
+        """이 쪽(또는 전체 쪽)의 신청서 칸 이름표를 읽어 내 정보를 한꺼번에 채움"""
+        if not self._pt_need_doc():
+            return
+        mine = my_info_items(self.conf)
+        if not mine:
+            if messagebox.askyesno(APP, "저장된 내 정보가 없습니다. 지금 입력할까요?"):
+                self.my_info_dialog()
+            return
+        dlg = Popup(self.root)
+        dlg.title("내 정보로 채우기")
+        dlg.transient(self.root)
+        frm = ttk.Frame(dlg, padding=10)
+        frm.pack(fill="both", expand=True)
+        scope = tk.StringVar(value="one")
+        top = ttk.Frame(frm)
+        top.pack(anchor="w")
+        ttk.Label(top, text="범위").pack(side="left")
+        ttk.Radiobutton(top, text="이 쪽", value="one", variable=scope).pack(side="left", padx=4)
+        ttk.Radiobutton(top, text="전체 쪽", value="all", variable=scope).pack(side="left")
+        info = tk.StringVar(value="[칸 찾기]를 누르면 이름표와 어울리는 칸을 찾아 내 정보를 짝지어 보여 줍니다.")
+        ttk.Label(frm, textvariable=info, wraplength=520, foreground="#555").pack(anchor="w", pady=(6, 2))
+        tf = ttk.Frame(frm)
+        tf.pack(fill="both", expand=True)
+        tv = ttk.Treeview(tf, columns=("pg", "label", "val"), show="headings", height=10, selectmode="extended")
+        for c, t_, w_ in (("pg", "쪽", 40), ("label", "칸 이름표", 150), ("val", "넣을 내용", 300)):
+            tv.heading(c, text=t_)
+            tv.column(c, width=w_, anchor="w")
+        tv.pack(side="left", fill="both", expand=True)
+        found = {}
+
+        def do_find():
+            tv.delete(*tv.get_children())
+            found.clear()
+            pgs = [self.page_no] if scope.get() == "one" else range(len(self.doc))
+            for p in pgs:
+                try:
+                    flds = [f for f in self.detect_form_fields(p, False) if f.get("kind") != "check"]
+                except Exception:
+                    flds = []
+                for f in flds:
+                    m = my_info_match(mine, f.get("label", ""))
+                    if not m:
+                        continue
+                    val = m[0]["value"]
+                    kind = guess_input_kind(f.get("label", ""), "")
+                    if kind == "phone":
+                        val = fmt_phone(val)
+                    elif kind == "rrn":
+                        val = fmt_rrn(val)
+                    elif kind == "birth":
+                        val = fmt_birth_dot(val, True)
+                    iid = tv.insert("", "end", values=(p + 1, f.get("label", ""), val))
+                    found[iid] = (p, f, val)
+            tv.selection_set(tv.get_children())
+            info.set(f"{len(found)}칸을 찾았습니다. 넣지 않을 칸은 Ctrl+클릭으로 선택에서 빼세요." if found else
+                     "이름표와 어울리는 빈 칸을 찾지 못했습니다. (칸을 직접 눌러 [내 정보 ▾] 로 넣을 수 있습니다)")
+
+        def apply_():
+            sel = [i for i in tv.selection() if i in found]
+            if not sel:
+                info.set("넣을 칸을 선택하세요.")
+                return
+            try:
+                self.push_undo()
+                pages = set()
+                for i in sel:
+                    p, f, val = found[i]
+                    self.put_text_in_cell(p, f["rect"], dict(text=val, size=max(8.0, min(14.0, float(f.get("size", 11)))), color=(0, 0, 0),
+                                                              color_name="검정", align=0, align_name="왼쪽", valign="가운데", fit=True,
+                                                              mode="fit", erase=False))
+                    pages.add(p)
+                self._pt_finish(sorted(pages), f"내 정보를 {len(sel)}칸에 채웠습니다. (Ctrl+Z 되돌리기)")
+            except Exception as ex:
+                messagebox.showerror(APP, f"채우지 못했습니다:\n{ex}", parent=dlg)
+                return
+            dlg.destroy()
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(8, 0))
+        ttk.Button(b, text="🔍 칸 찾기", command=do_find).pack(side="left")
+        ttk.Button(b, text="내 정보 편집...", command=self.my_info_dialog).pack(side="left", padx=6)
+        ttk.Button(b, text="닫기", command=dlg.destroy).pack(side="right")
+        ttk.Button(b, text="선택한 칸에 채우기", command=apply_).pack(side="right", padx=6)
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        self.my_fill_state = {"find": do_find, "apply": apply_, "found": found, "tv": tv, "dlg": dlg}
+
+    def privacy_dialog(self):
+        """개인정보(주민번호·전화·이메일·계좌·카드·생년월일·직접 적은 낱말)를 쪽마다 찾아서 한꺼번에 가림"""
+        if not self._pt_need_doc():
+            return
+        dlg = Popup(self.root)
+        dlg.title("개인정보 한 번에 가리기")
+        dlg.transient(self.root)
+        frm = ttk.Frame(dlg, padding=10)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="찾아서 가릴 개인정보 (체크한 종류만 찾습니다)", font=("맑은 고딕", 10, "bold")).pack(anchor="w")
+        kv = {}
+        grid = ttk.Frame(frm)
+        grid.pack(anchor="w", pady=(4, 2))
+        for i, (k, nm, _rx, df) in enumerate(PII_TYPES):
+            kv[k] = tk.BooleanVar(value=df)
+            ttk.Checkbutton(grid, text=nm, variable=kv[k]).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 16))
+        part_rrn, part_ph = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        ttk.Checkbutton(frm, text="주민번호는 뒤 7자리만 가리기 (750312-*******)", variable=part_rrn).pack(anchor="w")
+        ttk.Checkbutton(frm, text="전화번호는 뒤 4자리만 가리기 (010-1234-****)", variable=part_ph).pack(anchor="w")
+        ttk.Label(frm, text="직접 적은 낱말 (이름·기관명 등, 한 줄에 하나)").pack(anchor="w", pady=(8, 0))
+        wt = tk.Text(frm, width=52, height=3, font=("맑은 고딕", 10))
+        wt.pack(anchor="w")
+        o = ttk.Frame(frm)
+        o.pack(anchor="w", pady=(6, 0))
+        scope = tk.StringVar(value="all")
+        ttk.Label(o, text="범위").pack(side="left")
+        ttk.Radiobutton(o, text="전체 쪽", value="all", variable=scope).pack(side="left", padx=4)
+        ttk.Radiobutton(o, text="이 쪽만", value="one", variable=scope).pack(side="left")
+        ttk.Label(o, text="   가림 색").pack(side="left")
+        fill_v = tk.StringVar(value=getattr(self, "hide_fill", None) and self.hide_fill.get() or "검정")
+        ttk.Combobox(o, textvariable=fill_v, values=list(HIDE_FILLS), width=6, state="readonly").pack(side="left", padx=4)
+        info = tk.StringVar(value="[찾기]를 누르면 아래에 찾은 목록이 나옵니다. 가리지 않을 것은 Ctrl+클릭으로 선택에서 빼세요.")
+        ttk.Label(frm, textvariable=info, wraplength=520, foreground="#555").pack(anchor="w", pady=(8, 2))
+        tf = ttk.Frame(frm)
+        tf.pack(fill="both", expand=True)
+        tv = ttk.Treeview(tf, columns=("pg", "kind", "txt"), show="headings", height=9, selectmode="extended")
+        for c, t_, w_ in (("pg", "쪽", 40), ("kind", "종류", 130), ("txt", "찾은 내용", 330)):
+            tv.heading(c, text=t_)
+            tv.column(c, width=w_, anchor="w")
+        sb = ttk.Scrollbar(tf, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        found = {}
+
+        def do_find():
+            tv.delete(*tv.get_children())
+            found.clear()
+            kinds = {k for k, v in kv.items() if v.get()}
+            partial = ({"rrn", "rrn13"} if part_rrn.get() else set()) | ({"mobile", "phone"} if part_ph.get() else set())
+            words = [w for w in wt.get("1.0", "end").split("\n") if w.strip()]
+            if not kinds and not words:
+                info.set("찾을 종류를 하나 이상 체크하세요.")
+                return
+            pgs = [self.page_no] if scope.get() == "one" else range(len(self.doc))
+            n_text = 0
+            for p in pgs:
+                pg = self.doc[p]
+                if pg.get_text("text").strip():
+                    n_text += 1
+                for h in find_pii(pg, kinds, partial, words):
+                    iid = tv.insert("", "end", values=(p + 1, "직접 적은 낱말" if h["kind"] == "word" else PII_NAMES[h["kind"]], h["text"]))
+                    found[iid] = (p, h)
+            tv.selection_set(tv.get_children())
+            if not found:
+                info.set("찾은 것이 없습니다." + ("" if n_text else " (글자가 없는 스캔본입니다. 먼저 [파일 → 스캔본 글자 인식]으로 글자를 인식하세요.)"))
+            else:
+                info.set(f"{len(found)}건을 찾았습니다. 모두 선택된 상태입니다. 목록을 두 번 누르면 그 쪽으로 이동합니다.")
+
+        def jump(_e=None):
+            sel = tv.selection()
+            if sel and sel[0] in found:
+                self.goto(found[sel[0]][0])
+        tv.bind("<Double-1>", jump)
+
+        def apply_():
+            sel = [i for i in tv.selection() if i in found]
+            if not sel:
+                info.set("가릴 항목을 선택하세요.")
+                return
+            if not messagebox.askyesno(APP, f"선택한 {len(sel)}건을 가립니다.\n가린 자리의 글자는 파일에서 완전히 지워집니다. (저장 전에는 Ctrl+Z로 되돌릴 수 있습니다)\n\n가릴까요?", parent=dlg):
+                return
+            fill = HIDE_FILLS.get(fill_v.get(), (0, 0, 0))
+            by = {}
+            for i in sel:
+                p, h = found[i]
+                by.setdefault(p, []).append(h["rect"])
+            try:
+                self.push_undo()
+                for p, rects in by.items():
+                    pg = self.doc[p]
+                    with unrotated(pg):
+                        for r in rects:
+                            pg.add_redact_annot(fitz.Rect(r.x0 - 0.5, r.y0 - 0.5, r.x1 + 0.5, r.y1 + 0.5), fill=fill)
+                        try:
+                            pg.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+                        except (TypeError, AttributeError):
+                            pg.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+                self._pt_finish(sorted(by), f"개인정보 {len(sel)}건을 가렸습니다. (Ctrl+Z 되돌리기, 저장하면 확정)")
+            except Exception as ex:
+                messagebox.showerror(APP, f"가리지 못했습니다:\n{ex}", parent=dlg)
+                return
+            dlg.destroy()
+        b = ttk.Frame(frm)
+        b.pack(fill="x", pady=(8, 0))
+        ttk.Button(b, text="🔍 찾기", command=do_find).pack(side="left")
+        ttk.Button(b, text="닫기", command=dlg.destroy).pack(side="right")
+        ttk.Button(b, text="선택한 항목 가리기", command=apply_).pack(side="right", padx=6)
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        self.privacy_state = {"find": do_find, "apply": apply_, "tv": tv, "found": found, "kv": kv, "wt": wt, "dlg": dlg, "scope": scope}
+
     def watermark_dialog(self):
         if not self._pt_need_doc():
             return
@@ -5930,6 +6310,24 @@ class PageTools:
                 hold(True)
             pick_date_popup(ent.winfo_toplevel(), lambda d_: (set_text(fmt_date("dot", d_)), hold and self.root.after(250, lambda: hold(False))))
 
+        mine = my_info_items(self.conf)
+        sugg = my_info_match(mine, ctx_label)
+
+        def put_mine(v):
+            set_text(v)
+            st["last"], st["dg"] = "", ""
+            reformat()
+
+        def my_menu():
+            m = tk.Menu(ent, tearoff=0)
+            for x_ in mine:
+                m.add_command(label=f"{x_['name']}:  {x_['value']}", command=lambda x_=x_: put_mine(x_["value"]))
+            m.add_separator()
+            m.add_command(label="내 정보 편집...", command=self.my_info_dialog)
+            btn = st["bar"]
+            m.tk_popup((btn.winfo_rootx() + btn.winfo_width() - 120) if btn is not None else ent.winfo_rootx(),
+                       (btn.winfo_rooty() + 26) if btn is not None else ent.winfo_rooty() + 24)
+
         def choose(k):
             st["kind"] = None if k in ("text", "none") else k
             st["last"], st["dg"] = "", ""
@@ -5960,9 +6358,15 @@ class PageTools:
                 tk.Button(r1, text=KIND_NAMES[kk], takefocus=0, font=fnt, padx=5, pady=0, bd=2 if on else 1,
                           relief="sunken" if on else "raised", bg="#ffd54f" if on else "#f4f4f4",
                           command=(lambda kk=kk: choose(kk)) if kk not in ("sign", "check") else (on_sign if kk == "sign" else on_check)).pack(side="left", padx=1, pady=2)
+            if mine:
+                tk.Button(r1, text="내 정보 ▾", takefocus=0, font=fnt, padx=5, pady=0, bg="#d6ecff",
+                          command=my_menu).pack(side="right", padx=(6, 2), pady=2)
             r2 = tk.Frame(bar, bg=bg)
             r2.pack(fill="x")
             kk = st["kind"] or "text"
+            for x_ in sugg[:2]:                                # 이름표와 어울리는 내 정보 → 한 번에 넣기
+                tk.Button(r2, text=f"↳ {x_['value']}", takefocus=0, font=("맑은 고딕", 9, "bold"), padx=6, pady=0, bg="#d6ecff",
+                          command=lambda x_=x_: put_mine(x_["value"])).pack(side="left", padx=1, pady=2)
 
             def b2(text, cmd, on=False):
                 tk.Button(r2, text=text, takefocus=0, font=fnt, padx=6, pady=0, bd=2 if on else 1, relief="sunken" if on else "raised",
@@ -6545,6 +6949,7 @@ class App(PageTools):
             ver_tuple(saved.get("version", "0")) > ver_tuple(APP_VER) else None
         self.root.after_idle(self.show_update_btn)
         self.root.after(4000, lambda: self.check_update(force=True))   # 켤 때마다 확인
+        self.rec_start()
 
     # ---------- 새 버전 확인 ----------
     def check_update(self, force=False):
@@ -6901,6 +7306,8 @@ class App(PageTools):
         em.add_radiobutton(label="    조각 단위 (글꼴·크기·굵기가 같은 묶음별 · 모양 유지, 권장)", value="span", variable=self.unit, command=self.reload_items)
         em.add_checkbutton(label="새 글자가 길면 크기조정", variable=self.autofit)
         em.add_command(label="쪽 전체 글자 목록으로 편집...", command=self.page_edit_dialog)
+        em.add_command(label="📋 내 정보로 이 쪽 채우기...", command=self.my_info_fill_dialog)
+        em.add_command(label="내 정보 편집...", command=self.my_info_dialog)
         em.add_command(label="스캔본 글자 고치기 (현재 쪽)...", command=self.scan_edit_dialog)
         em.add_separator()
         em.add_checkbutton(label="원래 글꼴 유지해서 수정 (없는 글자만 기본 글꼴)", variable=self.keep_font)
@@ -7004,6 +7411,7 @@ class App(PageTools):
         pm.add_command(label="쪽 번호 · 머리글/바닥글 넣기...", command=self.headfoot_dialog)
         pm.add_command(label="넣은 쪽 번호 · 머리글/바닥글 지우기·고치기...", command=self.hf_manage_dialog)
         pm.add_command(label="워터마크 넣기...", command=self.watermark_dialog)
+        pm.add_command(label="🔒 개인정보 한 번에 가리기...", command=self.privacy_dialog)
         pm.add_command(label="도장 · 서명 찍기...", command=self.stamp_dialog)
         mb.add_cascade(label="페이지", menu=pm)
 
@@ -7435,6 +7843,149 @@ class App(PageTools):
         ps = filedialog.askopenfilenames(filetypes=[("PDF", "*.pdf"), ("모든 파일", "*.*")])
         if ps:
             launch_new_window(ps)
+
+    # ───────── 자동 복구 ─────────
+    # 수정 중인 문서를 잠깐 쉴 때마다 %APPDATA%\\smartpdfeditor\\recovery 에 임시로 저장해 두고,
+    # 갑자기 꺼졌다가 다시 켜면 이어서 복구할지 물어봅니다. (정상으로 저장·닫으면 바로 지움 · 암호 걸린 문서는 저장하지 않음)
+    def rec_start(self):
+        self._last_input = time.time()
+        for ev in ("<Key>", "<Button>", "<MouseWheel>"):
+            self.root.bind_all(ev, lambda e: setattr(self, "_last_input", time.time()), add="+")
+        self.root.after(1500, self.rec_offer)
+        self.root.after(REC_EVERY_MS, self.rec_tick)
+
+    def rec_paths(self, rid):
+        return os.path.join(RECOVER_DIR, f"rec_{rid}.pdf"), os.path.join(RECOVER_DIR, f"rec_{rid}.json")
+
+    def rec_forget(self, t):
+        rid = getattr(t, "_rid", None)
+        if not rid:
+            return
+        for fp in self.rec_paths(rid):
+            try:
+                os.remove(fp)
+            except OSError:
+                pass
+        t._rec_key = None
+
+    def rec_forget_all(self):
+        for t in list(self.tabs):
+            self.rec_forget(t)
+        try:                                                    # 이 프로그램 번호로 남은 것도 정리
+            for fn in os.listdir(RECOVER_DIR):
+                if fn.endswith(".json"):
+                    fp = os.path.join(RECOVER_DIR, fn)
+                    try:
+                        with open(fp, encoding="utf-8") as f:
+                            if json.load(f).get("pid") == os.getpid():
+                                os.remove(fp)
+                                os.remove(fp[:-5] + ".pdf")
+                    except (OSError, ValueError):
+                        pass
+        except OSError:
+            pass
+
+    def rec_tick(self):
+        """30초마다: 수정한 문서가 있고 잠깐 쉬는 중이면 임시 저장"""
+        try:
+            if time.time() - getattr(self, "_last_input", 0) >= 3:
+                for t in list(self.tabs):
+                    self.rec_save_tab(t)
+        except Exception:
+            log_error("자동 복구 저장", sys.exc_info())
+        finally:
+            self.root.after(REC_EVERY_MS, self.rec_tick)
+
+    def rec_save_tab(self, t):
+        if t.doc is None:
+            return
+        if not t._dirty:
+            if getattr(t, "_rec_key", None) is not None:
+                self.rec_forget(t)                              # 저장해서 깨끗해진 문서는 복구 사본 지움
+            return
+        if t.password or getattr(t.doc, "needs_pass", False) or getattr(t.doc, "is_encrypted", False):
+            return                                              # 암호 문서는 암호 없는 사본을 남기지 않음
+        key = (getattr(t, "_seq", 0), len(t.undo), len(t.redo), len(t.doc))
+        if getattr(t, "_rec_key", None) == key:
+            return
+        os.makedirs(RECOVER_DIR, exist_ok=True)
+        if not getattr(t, "_rid", None):
+            t._rid = uuid.uuid4().hex[:10]
+        pdf, meta = self.rec_paths(t._rid)
+        data = t.doc.tobytes(garbage=0, deflate=True)
+        if len(data) > 300 * 1024 * 1024:
+            return
+        with open(pdf + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(pdf + ".tmp", pdf)
+        with open(meta, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "path": t.path or "", "name": t.title, "time": time.time(), "page": t.page_no}, f, ensure_ascii=False)
+        t._rec_key = key
+
+    def rec_offer(self):
+        """시작할 때: 갑자기 꺼진 흔적(주인 프로그램이 없는 복구 사본)이 있으면 복구할지 물음"""
+        try:
+            if not os.path.isdir(RECOVER_DIR):
+                return
+            found = []
+            for fn in sorted(os.listdir(RECOVER_DIR)):
+                if not fn.endswith(".json"):
+                    continue
+                mf = os.path.join(RECOVER_DIR, fn)
+                try:
+                    with open(mf, encoding="utf-8") as f:
+                        m = json.load(f)
+                except (OSError, ValueError):
+                    continue
+                pdf = mf[:-5] + ".pdf"
+                if not os.path.exists(pdf):
+                    try:
+                        os.remove(mf)
+                    except OSError:
+                        pass
+                    continue
+                if m.get("pid") == os.getpid() or pid_alive(m.get("pid")):
+                    continue                                    # 다른 창이 쓰는 중
+                found.append((m, pdf, mf))
+            if not found:
+                return
+            lines = "\n".join(f"  · {m.get('name') or '(이름 없음)'}   ({datetime.datetime.fromtimestamp(m.get('time', 0)):%m월 %d일 %H:%M} 까지 저장됨)"
+                              for m, _, _ in found[:8])
+            if messagebox.askyesno(APP, "프로그램이 갑자기 꺼진 흔적이 있습니다.\n수정하던 문서를 복구할까요?\n\n" + lines +
+                                        "\n\n[예] 탭으로 열어 드립니다. 확인하고 저장(Ctrl+S)하면 원래 파일에 반영됩니다.\n[아니요] 복구 사본을 지웁니다."):
+                for m, pdf, mf in found:
+                    self.rec_open(m, pdf)
+            for m, pdf, mf in found:
+                for fp in (pdf, mf):
+                    try:
+                        os.remove(fp)
+                    except OSError:
+                        pass
+        except Exception:
+            log_error("자동 복구 안내", sys.exc_info())
+
+    def rec_open(self, m, pdf):
+        try:
+            with open(pdf, "rb") as f:
+                doc = open_pdf(f.read(), None)
+        except Exception as ex:
+            messagebox.showerror(APP, f"'{m.get('name')}' 을(를) 복구하지 못했습니다:\n{ex}")
+            return
+        orig = m.get("path") or ""
+        for t in list(self.tabs):                               # 같은 파일이 이미 열려 있으면 그 탭을 복구본으로 바꿈
+            if orig and t.path and os.path.normcase(t.path) == os.path.normcase(orig) and not t._dirty:
+                self.close_tab(t)
+        t = DocTab()
+        t.doc, t.path, t.password = doc, (orig or None), None
+        t.page_no = min(max(0, int(m.get("page", 0) or 0)), len(doc) - 1)
+        t._dirty = True
+        t.frame = ttk.Frame(self.tabbar, height=1)
+        self.tabs.append(t)
+        self.tabbar.add(t.frame, text=" " + t.title + " ")
+        self.refresh_tab_labels()
+        self.fit_tabs_later()
+        self.switch_tab(t)
+        self.status.set(f"'{t.title}' 을(를) 복구했습니다. 확인한 뒤 저장(Ctrl+S)하면 원래 파일에 반영됩니다.")
 
     def open_file(self, p, page=None):
         p = os.path.abspath(p)
@@ -7930,6 +8481,7 @@ class App(PageTools):
             return
         if not self.ask_save_tab(t):
             return
+        self.rec_forget(t)
         self.remember_page(t)
         i = self.tabs.index(t)
         self.tabs.remove(t)
@@ -8242,6 +8794,7 @@ class App(PageTools):
                 return
         for t in self.tabs:
             self.remember_page(t)
+        self.rec_forget_all()
         pr = self.conf["prefs"]
         pr.update(edit_defaults_v=2, zoom=round(self.zoom, 3), unit=self.unit.get(), autofit=self.autofit.get(), keep_font=self.keep_font.get(),
                   panel=self.panel_on.get(), geometry=self.root.geometry(),
@@ -10573,6 +11126,7 @@ class App(PageTools):
 
     # ---------- 수정 ----------
     def push_undo(self):
+        self.tab._seq = getattr(self.tab, "_seq", 0) + 1
         data = self.doc.tobytes()
         self.undo.append((data, self.page_no))
         self.redo = []                                      # 새로 고치면 '앞으로 되돌리기' 기록은 없어짐
@@ -10585,6 +11139,7 @@ class App(PageTools):
         if not self.undo:
             self.status.set(f"더 뒤로 되돌릴 내용이 없습니다. (처음 상태 · 전체 {len(self.redo)}단계)")
             return
+        self.tab._seq = getattr(self.tab, "_seq", 0) + 1
         data, pg = self.undo.pop()
         try:
             self.redo.append((self.doc.tobytes(), self.page_no))      # 앞으로 되돌리기(다시 실행)용으로 지금 상태를 남김
@@ -10604,6 +11159,7 @@ class App(PageTools):
         if not self.redo:
             self.status.set(f"더 앞으로 되돌릴 내용이 없습니다. (가장 최근 상태 · 전체 {len(self.undo)}단계)")
             return
+        self.tab._seq = getattr(self.tab, "_seq", 0) + 1
         data, pg = self.redo.pop()
         try:
             self.undo.append((self.doc.tobytes(), self.page_no))

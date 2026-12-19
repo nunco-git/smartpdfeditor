@@ -25,6 +25,7 @@ TMP = tempfile.mkdtemp(prefix="spe_")
 S.CONF_DIR = os.path.join(TMP, "conf")
 S.CONF_FILE = os.path.join(S.CONF_DIR, "settings.json")
 S.AD_CACHE = os.path.join(S.CONF_DIR, "ad_cache")
+S.RECOVER_DIR = os.path.join(S.CONF_DIR, "recovery")
 S.AD_URL = "https://127.0.0.1:9/none.json"   # 광고 서버는 점검에서 제외 (실패해도 조용히 넘어가야 함)
 base_threads = 0
 S.UPDATE_API = ""   # 새 버전 확인은 점검에서 실제로 하지 않음
@@ -1142,6 +1143,121 @@ def _s_chk():
 app.root.after(600, _drive([_s_chk]))
 app.cell_input(0, rect=S.fitz.Rect(300, 880, 340, 900))
 check(len(app.doc[0].get_drawings()) > _n0, "팝업 체크리스트 → √ 그려짐")
+
+step("자동 복구")
+import json as _json
+_t0 = app.tab
+app.push_undo()
+app.doc[0].insert_text((100, 700), "RECOVERME", fontsize=12)
+app.dirty = True
+app.rec_save_tab(_t0)
+_pdf, _meta = app.rec_paths(_t0._rid)
+check(os.path.exists(_pdf) and os.path.exists(_meta), "수정한 문서의 복구 사본이 만들어짐")
+_n_tabs = len(app.tabs)
+# 갑자기 꺼진 것처럼: 주인 프로그램 번호를 없는 번호로
+_m = _json.load(open(_meta, encoding="utf-8")); _m["pid"] = 999999; _json.dump(_m, open(_meta, "w", encoding="utf-8"))
+_asked = []
+_oa = S.messagebox.askyesno
+S.messagebox.askyesno = lambda *a_, **k_: (_asked.append(a_[1] if len(a_) > 1 else ""), True)[1]
+app.rec_offer()
+pump(0.5)
+S.messagebox.askyesno = _oa
+check(len(_asked) == 1 and "복구" in _asked[0], "다시 켜면 복구할지 물음")
+check(len(app.tabs) == _n_tabs + 1 and "RECOVERME" in app.doc[0].get_text() and app.tab._dirty, f"복구본이 새 탭으로 열림 (탭 {len(app.tabs)}개, 수정됨 표시)")
+_rt = app.tab
+app.switch_tab(_t0)
+app.tabs.remove(_rt); app.tabbar.forget(_rt.frame); app.rec_forget(_rt)
+check(not os.path.exists(_pdf), "복구 후 사본 정리")
+# 저장해서 깨끗해진 문서는 사본 지움
+app.dirty = True; app.push_undo(); app.rec_save_tab(app.tab)
+_p2, _m2 = app.rec_paths(app.tab._rid)
+check(os.path.exists(_p2), "다시 사본 생성")
+app.dirty = False
+app.rec_save_tab(app.tab)
+check(not os.path.exists(_p2), "저장된 문서의 사본은 지움")
+app.dirty = True
+
+step("개인정보 한 번에 가리기")
+_pg = app.doc[0]
+_y = 300
+for _i, _l in enumerate(["성명 김철수 주민등록번호 750312-1234567", "연락처 010-9999-8888 이메일 me@test.kr"]):
+    _pg.insert_text((60, _y + 25 * _i), _l, fontname="korea", fontsize=11)
+check(S.find_pii(_pg, {"rrn"}, set(), []) and S.find_pii(_pg, {"mobile"}, set(), []), "주민번호·휴대폰 찾음")
+app.page_no = 0
+app.privacy_dialog()
+pump(0.3)
+_ps = app.privacy_state
+_ps["wt"].insert("1.0", "김철수")
+_ps["find"]()
+_kinds = sorted({_ps["tv"].item(i, "values")[1] for i in _ps["found"]})
+check(len(_ps["found"]) >= 4, f"목록에 찾은 항목: {len(_ps['found'])}건 {_kinds}")
+_oa = S.messagebox.askyesno
+S.messagebox.askyesno = lambda *a_, **k_: True
+_ps["apply"]()
+S.messagebox.askyesno = _oa
+pump(0.5)
+_txt = app.doc[0].get_text()
+check("750312" not in _txt and "010-9999" not in _txt and "me@test.kr" not in _txt and "김철수" not in _txt, "가린 글자가 파일에서 완전히 지워짐")
+check("성명" in _txt and "연락처" in _txt, "나머지 글자는 그대로")
+app.do_undo()
+pump(0.3)
+check("750312-1234567" in app.doc[0].get_text(), "Ctrl+Z 로 되돌아옴")
+
+step("내 정보로 채우기")
+_info = [{"name": "성명", "value": "홍길동"}, {"name": "휴대폰", "value": "01012345678"}, {"name": "소속", "value": "부여군청"}]
+app.conf["prefs"]["my_info"] = _info
+_mi = S.my_info_items(app.conf)
+check([x["name"] for x in S.my_info_match(_mi, "성 명")] == ["성명"] and [x["name"] for x in S.my_info_match(_mi, "연락처")] == ["휴대폰"]
+      and S.my_info_match(_mi, "소속 기관")[0]["name"] == "소속" and not S.my_info_match(_mi, "비고"), "칸 이름표 ↔ 내 정보 짝짓기")
+_e = tk.Entry(app.cv)
+_si = app.attach_smart_input(_e, (10, 10), "성명", "", always_bar=True)
+pump(0.2)
+def _btn_text(txt_start):
+    for fr_ in app.cv.winfo_children():
+        for r_ in fr_.winfo_children() if fr_.winfo_class() == "Frame" else []:
+            for b_ in r_.winfo_children():
+                if b_.winfo_class() == "Button" and str(b_.cget("text")).startswith(txt_start):
+                    return b_
+check(_btn_text("내 정보") is not None, "입력 항목 줄에 [내 정보 ▾]")
+_b = _btn_text("↳ 홍길동")
+check(_b is not None, "이름표 '성명' 에 어울리는 내 정보 한 번에 넣기 단추")
+if _b:
+    _b.invoke()
+check(_e.get() == "홍길동", f"단추로 넣음: {_e.get()!r}")
+_e.destroy()
+_e = tk.Entry(app.cv)
+_si = app.attach_smart_input(_e, (10, 10), "연락처", "", always_bar=True)
+_b = _btn_text("↳ 01012345678")
+check(_b is not None, "연락처 → 휴대폰 값 제안")
+_si.final
+_e.destroy()
+# 칸 한꺼번에 채우기
+_pg = app.doc[0]
+for _r, _lab in ((S.fitz.Rect(60, 560, 160, 590), "성명"), (S.fitz.Rect(60, 590, 160, 620), "휴대폰"), (S.fitz.Rect(60, 620, 160, 650), "비고")):
+    _pg.draw_rect(_r, color=(0, 0, 0), width=0.8)
+    _pg.draw_rect(S.fitz.Rect(_r.x1, _r.y0, 360, _r.y1), color=(0, 0, 0), width=0.8)
+    _pg.insert_text((_r.x0 + 8, _r.y0 + 19), _lab, fontname="korea", fontsize=11)
+app.page_no = 0
+app.my_info_fill_dialog()
+pump(0.3)
+_fs = app.my_fill_state
+_fs["find"]()
+_labs = sorted(_fs["tv"].item(i, "values")[1] for i in _fs["found"])
+check(_labs == ["성명", "휴대폰"], f"짝지은 칸: {_labs}")
+_fs["apply"]()
+pump(0.5)
+_tx = app.doc[0].get_text()
+check("홍길동" in _tx and "010-1234-5678" in _tx, "내 정보가 칸에 들어감 (휴대폰은 하이픈 모양으로)")
+app.do_undo(); pump(0.3)
+check("홍길동" not in app.doc[0].get_text(), "Ctrl+Z 로 되돌아옴")
+app.my_info_dialog()
+pump(0.3)
+_st = app.my_info_state
+for nv, vv, _a, _b in _st["rows"]:
+    if nv.get() == "직위":
+        vv.set("과장")
+_st["save"]()
+check(any(x["name"] == "직위" and x["value"] == "과장" for x in app.conf["prefs"]["my_info"]), "내 정보 편집 저장")
 
 step("종료")
 for t in app.tabs:
