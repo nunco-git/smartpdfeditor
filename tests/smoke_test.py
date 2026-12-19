@@ -1092,6 +1092,57 @@ for _round in (1, 2):
 check(app._ffm.get("entry") is None, "입력창은 닫힘")
 check(not hasattr(app, "detect_scale_cells"), "평가 척도 자동 체크칸 기능 삭제")
 
+step("영역 지정 팝업에도 입력 항목 선택")
+def _walk(w):
+    for c in w.winfo_children():
+        yield c
+        yield from _walk(c)
+def _dlg_btn(txt):
+    for tl in app.root.winfo_children():
+        if tl.winfo_class() == "Toplevel" and tl.winfo_viewable():
+            for w in _walk(tl):
+                if w.winfo_class() in ("Button", "TButton") and str(w.cget("text")) == txt:
+                    return w
+def _drive(steps):
+    def run():
+        for fn in steps:
+            fn()
+            pump(0.2)
+    return run
+_rect = S.fitz.Rect(300, 820, 420, 850)
+# (1) 금액: 입력 항목 [금액] 고르고 숫자 → 1,234,567 로 넣기
+def _s_money():
+    b = _dlg_btn("금액"); check(b is not None, "팝업에 금액 단추"); b.invoke()
+    for tl in app.root.winfo_children():
+        if tl.winfo_class() == "Toplevel" and tl.winfo_viewable():
+            es = [w for w in _walk(tl) if w.winfo_class() == "TEntry"]
+            if es:
+                es[0].delete(0, "end"); es[0].insert(0, "1234567"); es[0].focus_force(); pump(0.2)
+                es[0].event_generate("<KeyRelease>", keysym="7"); pump(0.2)
+                check(es[0].get() == "1,234,567", f"팝업 금액 쉼표: {es[0].get()!r}")
+                break
+    _dlg_btn("넣기").invoke()
+app.root.after(600, _drive([_s_money]))
+app.cell_input(0, rect=_rect)
+check("1,234,567" in app.doc[0].get_text(), "금액이 칸에 들어감")
+# (2) 서명
+_sg = []
+_o = app.sign_open
+app.sign_open = lambda pp, rr, lab="": _sg.append(pp)
+def _s_sign():
+    b = _dlg_btn("서명"); check(b is not None, "팝업에 서명 단추"); b.invoke()
+app.root.after(600, _drive([_s_sign]))
+app.cell_input(0, rect=_rect)
+check(_sg == [0], f"팝업 서명 → 서명판: {_sg}")
+app.sign_open = _o
+# (3) 체크리스트
+_n0 = len(app.doc[0].get_drawings())
+def _s_chk():
+    b = _dlg_btn("체크리스트"); check(b is not None, "팝업에 체크리스트 단추"); b.invoke()
+app.root.after(600, _drive([_s_chk]))
+app.cell_input(0, rect=S.fitz.Rect(300, 880, 340, 900))
+check(len(app.doc[0].get_drawings()) > _n0, "팝업 체크리스트 → √ 그려짐")
+
 step("종료")
 for t in app.tabs:
     t._dirty = False

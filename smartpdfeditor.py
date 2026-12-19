@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.34"
+APP_VER = "1.1.35"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -5371,7 +5371,7 @@ class PageTools:
             return None
         return r
 
-    def _pt_cell_prompt(self, initial, erase_default, style=None):
+    def _pt_cell_prompt(self, initial, erase_default, style=None, ctx=None):
         """칸에 넣을 글자·크기·색·정렬 묻기 → dict 또는 None"""
         dlg = Popup(self.root)
         dlg.title("칸에 글자 넣기 · 고치기")
@@ -5391,6 +5391,18 @@ class PageTools:
         ttk.Label(frm, text="칸에 넣을 글자").pack(anchor="w")
         ent = ttk.Entry(frm, textvariable=tv, width=44)
         ent.pack(pady=4)
+        bh = ttk.Frame(frm)                                   # 입력 항목 줄(날짜·생년월일·주민번호·연락처·금액·텍스트·서명·체크리스트)
+        bh.pack(fill="x", pady=(0, 4))
+        res = {"v": None}
+        lab_ = ""
+        if ctx:
+            try:
+                lab_ = self.near_label_text({"rect": ctx[1], "size": 10.0}, ctx[0])
+            except Exception:
+                lab_ = ""
+        si = self.attach_smart_input(ent, (0, 0), lab_, initial, always_bar=True, bar_host=bh,
+                                     on_sign=(lambda: (res.__setitem__("v", {"sign": True}), dlg.destroy())) if ctx else None,
+                                     on_check=(lambda: (res.__setitem__("v", {"check": True}), dlg.destroy())) if ctx else None)
         ent.focus_set()
         ent.select_range(0, "end")
         o = ttk.Frame(frm)
@@ -5411,10 +5423,8 @@ class PageTools:
             ttk.Radiobutton(f2, text=t, value=t, variable=va).pack(side="left", padx=(0, 6))
         ttk.Checkbutton(frm, text="칸보다 길면 글자 크기를 줄이거나 줄바꿈해서 칸 안에 맞춤", variable=fit).pack(anchor="w", pady=(6, 0))
         ttk.Checkbutton(frm, text="칸 안에 있던 기존 내용은 지우고 쓰기  (글자를 비워 두면 지우기만)", variable=er).pack(anchor="w")
-        res = {"v": None}
-
         def ok(_=None):
-            t = tv.get()
+            t = si.final()
             if not t.strip() and not er.get():
                 dlg.destroy()
                 return
@@ -5426,13 +5436,12 @@ class PageTools:
                 size, cv_.get(), al.get(), va.get(), fit.get()
             res["v"] = dict(text=t, size=size, color=PageTools.HF_COLORS.get(cv_.get(), (0, 0, 0)), color_name=cv_.get(),
                             align={"왼쪽": 0, "가운데": 0.5, "오른쪽": 1}[al.get()], align_name=al.get(),
-                            valign=va.get(), fit=fit.get(), erase=er.get())
+                            valign=va.get(), fit=fit.get(), mode=si.mode, erase=er.get())
             dlg.destroy()
         b = ttk.Frame(frm)
         b.pack(fill="x", pady=(8, 0))
         ttk.Button(b, text="취소", command=dlg.destroy).pack(side="right")
         ttk.Button(b, text="넣기", command=ok).pack(side="right", padx=4)
-        ttk.Button(b, text="✍ 서명하기", command=lambda: (res.__setitem__("v", {"sign": True}), dlg.destroy())).pack(side="left")
         ent.bind("<Return>", ok)
         dlg.bind("<Escape>", lambda e: dlg.destroy())
         dlg.grab_set()
@@ -5600,12 +5609,17 @@ class PageTools:
             old = defaults["text"]
             style = {"size": defaults["size"], "color": defaults["color_name"], "align": defaults["align_name"],
                      "valign": defaults["valign"]}
-        opt = self._pt_cell_prompt(old, bool(old) or from_drag, style)
+        opt = self._pt_cell_prompt(old, bool(old) or from_drag, style, ctx=(p, rect))
         self.cv.delete("sel")
         if not opt:
             return
-        if opt.get("sign"):                                   # [✍ 서명하기]: 이 칸에 바로 서명판
+        if opt.get("sign"):                                   # 입력 항목 [서명]: 이 칸에 바로 서명판
             self.sign_open(p, rect)
+            return
+        if opt.get("check"):                                  # 입력 항목 [체크리스트]: 이 칸에 √ (다시 하면 해제)
+            msg_ = self.toggle_check_in(p, rect)
+            self._ffm_state()["cache"].pop(p, None)
+            self._pt_finish([p], msg_)
             return
         self.push_undo()
         self.put_text_in_cell(p, rect, opt)
@@ -5822,7 +5836,7 @@ class PageTools:
         self._ffm_open_entry(p, f)
         return True
 
-    def attach_smart_input(self, ent, kind_xy, ctx_label="", initial="", hold=None, always_bar=False, on_sign=None, on_check=None):
+    def attach_smart_input(self, ent, kind_xy, ctx_label="", initial="", hold=None, always_bar=False, on_sign=None, on_check=None, bar_host=None):
         """입력칸(Entry)에 입력 항목(날짜·생년월일·주민번호·연락처·금액·텍스트)별 자동 서식과 옵션 줄을 붙임.
         kind_xy=(x, y_아래): 캔버스에서 옵션 줄을 둘 자리. always_bar=True 면 항목을 못 알아봐도 옵션 줄을 보여 줌(신청서 칸).
         항목·형식 선택은 칸 이름표별로 기억. 돌려주는 객체: kind, mode(텍스트 줄바꿈/칸에 맞추기), final()=입력을 마칠 때의 글자"""
@@ -5914,7 +5928,7 @@ class PageTools:
         def pick_cal():
             if hold:
                 hold(True)
-            pick_date_popup(self.root, lambda d_: (set_text(fmt_date("dot", d_)), hold and self.root.after(250, lambda: hold(False))))
+            pick_date_popup(ent.winfo_toplevel(), lambda d_: (set_text(fmt_date("dot", d_)), hold and self.root.after(250, lambda: hold(False))))
 
         def choose(k):
             st["kind"] = None if k in ("text", "none") else k
@@ -5927,7 +5941,8 @@ class PageTools:
         def rebuild_bar():
             if st["win"] is not None:
                 try:
-                    self.cv.delete(st["win"])
+                    if st["win"] != "host":
+                        self.cv.delete(st["win"])
                     st["bar"].destroy()
                 except tk.TclError:
                     pass
@@ -5936,7 +5951,7 @@ class PageTools:
             if not k and not always_bar:
                 return
             fnt, bg = ("맑은 고딕", 9), "#fff3cd"
-            bar = tk.Frame(self.cv, bg=bg, bd=1, relief="solid")
+            bar = tk.Frame(bar_host if bar_host is not None else self.cv, bg=bg, bd=1, relief="solid")
             r1 = tk.Frame(bar, bg=bg)
             r1.pack(fill="x")
             tk.Label(r1, text="입력 항목", bg=bg, fg="#7a5b00", font=("맑은 고딕", 9, "bold")).pack(side="left", padx=(4, 3))
@@ -5973,6 +5988,10 @@ class PageTools:
                 b2("줄바꿈", lambda: (st.__setitem__("mode", "wrap"), remember(), rebuild_bar(), ent.focus_set()), st["mode"] == "wrap")
                 hint("길면 " + ("글자를 줄여 한 줄로" if st["mode"] == "fit" else "글자 크기는 두고 줄을 바꿔서") + " 넣습니다")
             st["bar"] = bar
+            if bar_host is not None:                          # 팝업창 안: 입력칸 아래에 붙임
+                bar.pack(fill="x")
+                st["win"] = "host"
+                return
             bar.update_idletasks()
             x = kind_xy[0]
             try:
@@ -6004,9 +6023,22 @@ class PageTools:
             bar_buttons = staticmethod(lambda: sum(1 for w in st["bar"].winfo_children() for c in w.winfo_children() if c.winfo_class() == "Button") if st["bar"] is not None else 0)
         return _SI()
 
+    def toggle_check_in(self, p, rect):
+        """칸(rect) 가운데에 √ 를 그림 — 이미 있으면 해제. 알림 글을 돌려줌"""
+        page_ = self.doc[p]
+        r_ = fitz.Rect(rect)
+        sz_ = max(8.0, min(14.0, min(r_.width, r_.height) * 0.7))
+        cx_, cy_ = (r_.x0 + r_.x1) / 2, (r_.y0 + r_.y1) / 2
+        mark_ = fitz.Rect(cx_ - sz_ / 2, cy_ - sz_ / 2, cx_ + sz_ / 2, cy_ + sz_ / 2)
+        self.push_undo()
+        if self.remove_check_mark(page_, mark_):
+            return "체크를 해제했습니다. (Ctrl+Z 되돌리기)"
+        self.draw_check_mark(page_, mark_)
+        return "체크했습니다. 같은 칸을 다시 [체크리스트] 하면 해제됩니다. (Ctrl+Z 되돌리기)"
+
     def _smart_bar_gone(self, st):
         try:
-            if st.get("win") is not None:
+            if st.get("win") is not None and st["win"] != "host":
                 self.cv.delete(st["win"])
             if st.get("bar") is not None:
                 st["bar"].destroy()
@@ -6024,17 +6056,7 @@ class PageTools:
         e = {"ent": ent, "win": win, "done": False}
         def do_check():                                   # 입력 항목 [체크리스트]: 입력창을 닫고 이 칸에 √ (이미 있으면 해제)
             self._ffm_close_entry(commit=False)
-            page_ = self.doc[p]
-            r_ = fitz.Rect(f["rect"])
-            sz_ = max(8.0, min(14.0, min(r_.width, r_.height) * 0.7))
-            cx_, cy_ = (r_.x0 + r_.x1) / 2, (r_.y0 + r_.y1) / 2
-            mark_ = fitz.Rect(cx_ - sz_ / 2, cy_ - sz_ / 2, cx_ + sz_ / 2, cy_ + sz_ / 2)
-            self.push_undo()
-            if self.remove_check_mark(page_, mark_):
-                msg_ = "체크를 해제했습니다. (Ctrl+Z 되돌리기)"
-            else:
-                self.draw_check_mark(page_, mark_)
-                msg_ = "체크했습니다. 같은 칸을 다시 [체크리스트] 하면 해제됩니다. (Ctrl+Z 되돌리기)"
+            msg_ = self.toggle_check_in(p, f["rect"])
             st["cache"].pop(p, None)
             self.cv.delete(f"ffbox{p}")
             self._pt_finish([p], msg_)
