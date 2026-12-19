@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.31"
+APP_VER = "1.1.32"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -1081,22 +1081,26 @@ def edit_plan(blk, nlines, hmode, vmode, erase, size, box, left_limit=None):
 
 
 # ───────── 날짜·생년월일·주민등록번호·전화번호 칸: 종류 판단과 자동 서식 ─────────
-KIND_NAMES = {"date": "날짜", "birth": "생년월일", "rrn": "주민등록번호", "phone": "전화·휴대폰번호"}
+KIND_NAMES = {"date": "날짜", "birth": "생년월일", "rrn": "주민번호", "phone": "연락처", "money": "금액", "text": "텍스트"}
 KIND_LABEL_RE = (
     ("rrn", re.compile(r"주민\s*(등록)?\s*번호|외국인\s*등록\s*번호|주민번호")),
     ("birth", re.compile(r"생\s*년\s*월\s*일|생일|출생|생년")),
     ("phone", re.compile(r"전화|휴대\s*(폰|전화)|핸드폰|핸폰|연락처|모바일|팩스|FAX|Fax|fax|TEL|Tel|tel|H\.?\s?P|Mobile")),
+    ("money", re.compile(r"금액|합계|총액|총계|단가|보조금|예산액|비용|대금|지급액|급여|임금|수당|납부액|수수료|사업비|\(\s*(천|백만)?\s*원\s*\)")),
     ("date", re.compile(r"일자|날짜|일시|작성일|신청일|접수일|발급일|기준일|제출일|\d?\s*년\s*월\s*일|확인일|작성\s*년월일")),
 )
+BIRTH_STYLES = (("dot", "1975.03.12"), ("dash", "1975-03-12"), ("dotsp", "1975. 3. 12."), ("kor", "1975년 3월 12일"))
 
 
 def guess_input_kind(label="", text=""):
-    """입력칸의 종류를 이름표(label)와 칸 안 글(text)로 추정 → date/birth/rrn/phone/None. 칸 안 글 모양이 더 믿을 만함"""
+    """입력칸의 종류를 이름표(label)와 칸 안 글(text)로 추정 → date/birth/rrn/phone/money/None. 칸 안 글 모양이 더 믿을 만함"""
     t = (text or "").strip()
     if re.fullmatch(r"\d{6}\s*[-\u2212]\s*[1-8*]\d{0,6}\**", t):
         return "rrn"
     if re.fullmatch(r"(0\d{1,2}|1[568]\d\d)[-. )]*\d{3,4}([-. ]*\d{4})?", t):
         return "phone"
+    if re.fullmatch(r"\d{1,3}(,\d{3})+\s*원?", t):
+        return "money"
     lab = re.sub(r"\s+", "", label or "")
     for k, rx in KIND_LABEL_RE:
         if rx.search(label or "") or rx.search(lab):
@@ -1104,6 +1108,12 @@ def guess_input_kind(label="", text=""):
     if re.fullmatch(r"(19|20)\d\d\s*[-./년]\s*\d{1,2}\s*[-./월]\s*\d{1,2}\s*(일|\.)?", t):
         return "date"
     return None
+
+
+def fmt_money(raw):
+    """숫자만 골라 3자리마다 쉼표: 1234567 → 1,234,567"""
+    dg = re.sub(r"\D", "", raw or "")
+    return f"{int(dg):,}" if dg else ""
 
 
 def fmt_phone(raw):
@@ -1144,6 +1154,16 @@ def fmt_birth(raw, sep=".", final=False):
     if len(dg) > 6:
         out += sep + dg[6:8]
     return out
+
+
+def fmt_birth_style(raw, style="dot", final=False):
+    """생년월일을 고른 모양으로: dot 1975.03.12 / dash 1975-03-12 / dotsp 1975. 3. 12. / kor 1975년 3월 12일 (8자리가 다 찼을 때만 dotsp·kor 로 바꿈)"""
+    base = fmt_birth(raw, "-" if style == "dash" else ".", final)
+    dg = re.sub(r"\D", "", base)
+    if style in ("dotsp", "kor") and len(dg) == 8:
+        y, m, d = dg[:4], int(dg[4:6]), int(dg[6:8])
+        return f"{y}. {m}. {d}." if style == "dotsp" else f"{y}년 {m}월 {d}일"
+    return base
 
 
 def pick_date_popup(parent, on_pick):
@@ -5464,7 +5484,14 @@ class PageTools:
         if opt["fit"]:
             size = min(size, max(5.0, ah / 1.2))
             widest = lambda sz: max(fobj.text_length(l, fontsize=sz) for l in lines)
-            if widest(size) > aw:
+            if widest(size) > aw and opt.get("mode") == "fit":      # '칸에 맞추기': 줄바꿈 없이 글자를 줄여 한 줄로
+                size = max(4.0, size * aw / widest(size))
+            elif widest(size) > aw and opt.get("mode") == "wrap":   # '줄바꿈': 글자 크기는 두고 칸 너비에서 줄을 바꿈 (높이가 모자랄 때만 줄임)
+                lines = self._pt_wrap(fobj, text, size, aw)
+                while size > 5 and len(lines) * size * 1.2 > ah:
+                    size -= 0.5
+                    lines = self._pt_wrap(fobj, text, size, aw)
+            elif widest(size) > aw:
                 s1 = size * aw / widest(size)                        # 한 줄 그대로 줄이면 이 크기
                 if len(lines) == 1 and s1 >= max(6.0, opt["size"] * 0.7):
                     size = s1
@@ -5777,22 +5804,28 @@ class PageTools:
         self._ffm_open_entry(p, f)
         return True
 
-    def attach_smart_input(self, ent, kind_xy, ctx_label="", initial="", hold=None):
-        """입력칸(Entry)에 날짜·생년월일·주민등록번호·전화번호 자동 서식을 붙임.
-        kind_xy=(x, y_아래): 캔버스에서 도우미 줄을 둘 자리. 우클릭으로 종류를 바꿀 수 있고(칸 이름표별로 기억),
-        돌려주는 객체의 final() 이 입력을 마칠 때의 글자(6자리 생년월일 → 8자리 등)"""
+    def attach_smart_input(self, ent, kind_xy, ctx_label="", initial="", hold=None, always_bar=False):
+        """입력칸(Entry)에 입력 항목(날짜·생년월일·주민번호·연락처·금액·텍스트)별 자동 서식과 옵션 줄을 붙임.
+        kind_xy=(x, y_아래): 캔버스에서 옵션 줄을 둘 자리. always_bar=True 면 항목을 못 알아봐도 옵션 줄을 보여 줌(신청서 칸).
+        항목·형식 선택은 칸 이름표별로 기억. 돌려주는 객체: kind, mode(텍스트 줄바꿈/칸에 맞추기), final()=입력을 마칠 때의 글자"""
         pr = self.conf["prefs"]
         keyname = re.sub(r"[\s:：()（）*]", "", ctx_label or "")[:30]
+        opts = (pr.get("field_opts") or {}).get(keyname, {}) if keyname else {}
         saved = (pr.get("field_kinds") or {}).get(keyname) if keyname else None
-        st = {"kind": guess_input_kind(ctx_label, initial), "bar": None, "win": None}
-        if saved == "none":
-            st["kind"] = None
-        elif saved in KIND_NAMES:
-            st["kind"] = saved
         ctx = (ctx_label or "") + " " + (initial or "")
+        st = {"kind": guess_input_kind(ctx_label, initial), "bar": None, "win": None, "sub": None,
+              "birth": opts.get("birth") or ("dash" if guess_date_kind(ctx) == "dash" else "dot"),
+              "date": opts.get("date") or guess_date_kind(ctx), "mode": opts.get("mode") or "fit"}
+        if saved in KIND_NAMES:
+            st["kind"] = None if saved == "text" else saved
+        elif saved == "none":
+            st["kind"] = None
 
-        def sep():
-            return "-" if guess_date_kind(ctx) == "dash" else "."
+        def remember():
+            if keyname:
+                pr.setdefault("field_kinds", {})[keyname] = st["kind"] or "text"
+                pr.setdefault("field_opts", {})[keyname] = {"birth": st["birth"], "date": st["date"], "mode": st["mode"]}
+                save_conf(self.conf)
 
         def fmt(final=False):
             k, t = st["kind"], ent.get()
@@ -5800,15 +5833,19 @@ class PageTools:
                 return fmt_phone(t)
             if k == "rrn":
                 return fmt_rrn(t)
+            if k == "money":
+                return fmt_money(t)
             if k == "birth":
-                return fmt_birth(t, sep(), final)
+                return fmt_birth_style(t, st["birth"], final)
             if k == "date" and final and re.fullmatch(r"\d{8}", t.strip()):
-                d_ = datetime.date(int(t[:4]), int(t[4:6]), int(t[6:8])) if 1 <= int(t[4:6]) <= 12 and 1 <= int(t[6:8]) <= 31 else None
-                return fmt_date(guess_date_kind(ctx), d_) if d_ else t
+                try:
+                    return fmt_date(st["date"], datetime.date(int(t[:4]), int(t[4:6]), int(t[6:8])))
+                except ValueError:
+                    return t
             return t
 
         def reformat(_e=None):
-            if st["kind"] in ("phone", "rrn", "birth"):
+            if st["kind"] in ("phone", "rrn", "birth", "money"):
                 if _e is not None and _e.keysym in ("Left", "Right", "Home", "End", "Shift_L", "Shift_R", "Control_L", "Control_R", "Tab", "Return", "Escape"):
                     return
                 new = fmt()
@@ -5823,19 +5860,28 @@ class PageTools:
             ent.icursor("end")
             ent.focus_set()
 
-        def held(fn):
-            def run():
-                if hold:
-                    hold(True)
-                try:
-                    fn()
-                finally:
-                    if hold:
-                        self.root.after(250, lambda: hold(False))
-            return run
-
         def pick_cal():
-            pick_date_popup(self.root, lambda d_: (set_text(fmt_date(guess_date_kind(ctx), d_)), hold and hold(False)))
+            if hold:
+                hold(True)
+            pick_date_popup(self.root, lambda d_: (set_text(fmt_date(st["date"], d_)), hold and self.root.after(250, lambda: hold(False))))
+
+        def choose(k):
+            st["kind"] = None if k in ("text", "none") else k
+            remember()
+            rebuild_bar()
+            reformat()
+            ent.focus_set()
+
+        def cycle(key, table):
+            keys = [x for x, _ in table]
+            st[key] = keys[(keys.index(st[key]) + 1) % len(keys)] if st[key] in keys else keys[0]
+            remember()
+            rebuild_bar()
+            if key == "birth":
+                nw = fmt_birth_style(ent.get(), st["birth"], True)
+                if nw != ent.get():
+                    set_text(nw)
+            ent.focus_set()
 
         def rebuild_bar():
             if st["win"] is not None:
@@ -5846,40 +5892,60 @@ class PageTools:
                     pass
                 st["win"] = st["bar"] = None
             k = st["kind"]
-            if not k:
+            if not k and not always_bar:
                 return
-            bar = tk.Frame(self.cv, bg="#fff3cd", bd=1, relief="solid")
-            tk.Label(bar, text=KIND_NAMES[k] + " 칸", bg="#fff3cd", fg="#7a5b00", font=("맑은 고딕", 9, "bold")).pack(side="left", padx=(4, 2))
-            if k == "date":
-                for nm, dd in (("오늘", 0), ("어제", -1), ("내일", 1)):
-                    tk.Button(bar, text=nm, takefocus=0, font=("맑은 고딕", 9), padx=6, pady=0,
-                              command=lambda dd=dd: set_text(fmt_date(guess_date_kind(ctx), datetime.date.today() + datetime.timedelta(days=dd)))).pack(side="left", padx=1, pady=1)
-                tk.Button(bar, text="📅 달력", takefocus=0, font=("맑은 고딕", 9), padx=6, pady=0, command=held(pick_cal)).pack(side="left", padx=1, pady=1)
-            else:
-                tk.Label(bar, text={"phone": "숫자만 쓰면 하이픈이 들어갑니다", "rrn": "숫자 13자리만 쓰세요", "birth": "19750312 → 1975.03.12"}[k],
-                         bg="#fff3cd", fg="#555", font=("맑은 고딕", 9)).pack(side="left", padx=2)
-            tk.Label(bar, text="(우클릭 = 종류 바꾸기)", bg="#fff3cd", fg="#999", font=("맑은 고딕", 8)).pack(side="left", padx=(2, 4))
-            st["bar"] = bar
-            st["win"] = self.cv.create_window(kind_xy[0], kind_xy[1] + 2, window=bar, anchor="nw")
-            ent.bind("<Destroy>", lambda _e: self._smart_bar_gone(st), add="+")
+            fnt, bg = ("맑은 고딕", 9), "#fff3cd"
+            bar = tk.Frame(self.cv, bg=bg, bd=1, relief="solid")
+            r1 = tk.Frame(bar, bg=bg)
+            r1.pack(fill="x")
+            tk.Label(r1, text="입력 항목", bg=bg, fg="#7a5b00", font=("맑은 고딕", 9, "bold")).pack(side="left", padx=(4, 3))
+            for kk in ("date", "birth", "rrn", "phone", "money", "text"):
+                on = (st["kind"] or "text") == kk
+                tk.Button(r1, text=KIND_NAMES[kk], takefocus=0, font=fnt, padx=5, pady=0, bd=2 if on else 1,
+                          relief="sunken" if on else "raised", bg="#ffd54f" if on else "#f4f4f4",
+                          command=lambda kk=kk: choose(kk)).pack(side="left", padx=1, pady=2)
+            r2 = tk.Frame(bar, bg=bg)
+            r2.pack(fill="x")
+            kk = st["kind"] or "text"
 
-        def choose(k):
-            keys = pr.setdefault("field_kinds", {})
-            if keyname:
-                keys[keyname] = k if k else "auto"
-                save_conf(self.conf)
-            st["kind"] = None if k in (None, "none", "auto") else k
-            if k == "auto":
-                st["kind"] = guess_input_kind(ctx_label, initial)
-            rebuild_bar()
-            reformat()
-            ent.focus_set()
+            def b2(text, cmd, on=False):
+                tk.Button(r2, text=text, takefocus=0, font=fnt, padx=6, pady=0, bd=2 if on else 1, relief="sunken" if on else "raised",
+                          bg="#ffd54f" if on else "#f4f4f4", command=cmd).pack(side="left", padx=1, pady=2)
+
+            def hint(t):
+                tk.Label(r2, text=t, bg=bg, fg="#555", font=("맑은 고딕", 9)).pack(side="left", padx=4, pady=2)
+            if kk == "date":
+                for nm, dd in (("오늘", 0), ("어제", -1), ("내일", 1)):
+                    b2(nm, lambda dd=dd: set_text(fmt_date(st["date"], datetime.date.today() + datetime.timedelta(days=dd))))
+                b2("📅 달력", pick_cal)
+                b2("형식: " + fmt_date(st["date"]) + " ▸", lambda: cycle("date", DATE_FORMATS))
+            elif kk == "birth":
+                b2("형식: " + dict(BIRTH_STYLES)[st["birth"]] + " ▸", lambda: cycle("birth", BIRTH_STYLES))
+                hint("19750312 처럼 숫자만 쓰세요")
+            elif kk == "rrn":
+                hint("숫자 13자리만 쓰면 750312-1234567 로 바뀝니다")
+            elif kk == "phone":
+                hint("숫자만 쓰면 010-1234-5678 처럼 하이픈이 들어갑니다")
+            elif kk == "money":
+                hint("숫자만 쓰면 1,234,567 처럼 3자리마다 쉼표가 들어갑니다")
+            else:
+                b2("칸에 맞추기", lambda: (st.__setitem__("mode", "fit"), remember(), rebuild_bar(), ent.focus_set()), st["mode"] == "fit")
+                b2("줄바꿈", lambda: (st.__setitem__("mode", "wrap"), remember(), rebuild_bar(), ent.focus_set()), st["mode"] == "wrap")
+                hint("길면 " + ("글자를 줄여 한 줄로" if st["mode"] == "fit" else "글자 크기는 두고 줄을 바꿔서") + " 넣습니다")
+            st["bar"] = bar
+            bar.update_idletasks()
+            x = kind_xy[0]
+            try:
+                x = max(self.cv.canvasx(0) + 2, min(x, self.cv.canvasx(self.cv.winfo_width()) - bar.winfo_reqwidth() - 4))
+            except tk.TclError:
+                pass
+            st["win"] = self.cv.create_window(x, kind_xy[1] + 2, window=bar, anchor="nw")
+            ent.bind("<Destroy>", lambda _e: self._smart_bar_gone(st), add="+")
 
         def menu(ev):
             m = tk.Menu(ent, tearoff=0)
-            for k, nm in (("auto", "자동으로 판단"), ("date", "날짜"), ("birth", "생년월일 (1975.03.12)"), ("rrn", "주민등록번호 (123456-1234567)"),
-                          ("phone", "전화·휴대폰번호 (010-1234-5678)"), ("none", "일반 글자 (자동 서식 없음)")):
-                m.add_command(label=("● " if (st["kind"] or "none") == k else "   ") + nm, command=lambda k=k: choose(k))
+            for k_, nm in (("date", "날짜"), ("birth", "생년월일"), ("rrn", "주민번호"), ("phone", "연락처"), ("money", "금액"), ("text", "텍스트 (자동 서식 없음)")):
+                m.add_command(label=("● " if (st["kind"] or "text") == k_ else "   ") + nm, command=lambda k_=k_: choose(k_))
             if hold:
                 hold(True)
                 m.bind("<Unmap>", lambda _e: self.root.after(250, lambda: hold(False)))
@@ -5892,8 +5958,9 @@ class PageTools:
 
         class _SI:
             kind = property(lambda _s: st["kind"])
-            bar_buttons = staticmethod(lambda: sum(1 for w in st["bar"].winfo_children() if w.winfo_class() == "Button") if st["bar"] is not None else 0)
+            mode = property(lambda _s: st["mode"] if not st["kind"] else "fit")
             final = staticmethod(lambda: fmt(True))
+            bar_buttons = staticmethod(lambda: sum(1 for w in st["bar"].winfo_children() for c in w.winfo_children() if c.winfo_class() == "Button") if st["bar"] is not None else 0)
         return _SI()
 
     def _smart_bar_gone(self, st):
@@ -5914,7 +5981,7 @@ class PageTools:
                        highlightthickness=2, highlightbackground="#2b6cb0", insertbackground="#000")
         win = self.cv.create_window(x0, y0, window=ent, anchor="nw", width=max(40, int(x1 - x0)), height=max(int(y1 - y0), px + 8))
         e = {"ent": ent, "win": win, "done": False}
-        si = self.attach_smart_input(ent, (x0, y1), f.get("label", ""), f.get("initial", ""))
+        si = self.attach_smart_input(ent, (x0, y1), f.get("label", ""), f.get("initial", ""), always_bar=True)
         if f.get("initial"):
             ent.insert(0, f["initial"])
             ent.select_range(0, "end")
@@ -5940,7 +6007,7 @@ class PageTools:
                     opt = dict(text=txt, size=max(8.0, min(14.0, f["size"])) if not sty.get("size") else float(sty["size"]),
                                color=PageTools.HF_COLORS.get(cn, (0, 0, 0)), color_name=cn,
                                align={"왼쪽": 0, "가운데": 0.5, "오른쪽": 1}.get(an_, 0), align_name=an_, valign=va_,
-                               fit=True, erase=bool(f.get("erase")))
+                               fit=True, mode=si.mode, erase=bool(f.get("erase")))
                     self.put_text_in_cell(p, f["rect"], opt)
                     st["cache"].pop(p, None)
                     self.cv.delete(f"ffbox{p}")

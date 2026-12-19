@@ -1001,9 +1001,34 @@ si_ = app.attach_smart_input(ent_, (10, 10), "생년월일", "")
 ent_.insert(0, "750312")
 check(si_.final() == "1975.03.12", "6자리 생년월일 마무리 변환")
 ent_.destroy()
+check(S.fmt_money("1234567") == "1,234,567" and S.fmt_money("12a34") == "1,234" and S.fmt_money("") == "" and S.fmt_money("0123") == "123", "금액 3자리 쉼표")
+check(S.guess_input_kind("지급액") == "money" and S.guess_input_kind("", "1,200,000원") == "money" and S.guess_input_kind("성명") is None, "금액 칸 판단")
+check(S.fmt_birth_style("19750312", "dash") == "1975-03-12" and S.fmt_birth_style("19750312", "dotsp") == "1975. 3. 12."
+      and S.fmt_birth_style("19750312", "kor") == "1975년 3월 12일" and S.fmt_birth_style("1975031", "kor") == "1975.03.1", "생년월일 형식 선택")
+_pg = app.doc[0]
+_pg.insert_text((300, 600), "x", fontsize=1)
+_r = S.fitz.Rect(300, 620, 360, 650)
+_long = "가나다라마바사아자차카타파하 긴 글자"
+def _spans(page, r):
+    out = []
+    for b_ in page.get_text("dict", clip=r)["blocks"]:
+        for l_ in b_.get("lines", []):
+            out.append((len(l_["spans"]), [round(sp["size"], 1) for sp in l_["spans"]]))
+    return out
+for _m in ("fit", "wrap"):
+    app.push_undo()
+    app.put_text_in_cell(0, _r, dict(text=_long, size=10.0, color=(0, 0, 0), color_name="검정", align=0, align_name="왼쪽", valign="가운데", fit=True, mode=_m, erase=False))
+    _sp = _spans(app.doc[0], S.fitz.Rect(290, 615, 400, 660))
+    print("MODE", _m, _sp)
+    if _m == "fit":
+        check(len(_sp) == 1 and _sp[0][1][0] < 10.0, f"칸에 맞추기: 한 줄, 글자 줄어듦 {_sp}")
+    else:
+        check(len(_sp) >= 2, f"줄바꿈: 여러 줄 {_sp}")
+    app.do_undo()
+    pump(0.2)
 ent_ = tk.Entry(app.cv)
 si_ = app.attach_smart_input(ent_, (10, 10), "작성일", "")
-check(si_.kind == "date" and si_.bar_buttons() >= 4, "날짜 칸: 오늘·어제·내일·달력 버튼")
+check(si_.kind == "date" and si_.bar_buttons() >= 10, "날짜 칸: 항목 선택 + 오늘·어제·내일·달력 버튼")
 ent_.destroy()
 
 step("종료")
