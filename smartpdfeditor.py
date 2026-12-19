@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.32"
+APP_VER = "1.1.33"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -1081,7 +1081,7 @@ def edit_plan(blk, nlines, hmode, vmode, erase, size, box, left_limit=None):
 
 
 # ───────── 날짜·생년월일·주민등록번호·전화번호 칸: 종류 판단과 자동 서식 ─────────
-KIND_NAMES = {"date": "날짜", "birth": "생년월일", "rrn": "주민번호", "phone": "연락처", "money": "금액", "text": "텍스트"}
+KIND_NAMES = {"date": "날짜", "birth": "생년월일", "rrn": "주민번호", "phone": "연락처", "money": "금액", "text": "텍스트", "sign": "서명"}
 KIND_LABEL_RE = (
     ("rrn", re.compile(r"주민\s*(등록)?\s*번호|외국인\s*등록\s*번호|주민번호")),
     ("birth", re.compile(r"생\s*년\s*월\s*일|생일|출생|생년")),
@@ -1089,7 +1089,6 @@ KIND_LABEL_RE = (
     ("money", re.compile(r"금액|합계|총액|총계|단가|보조금|예산액|비용|대금|지급액|급여|임금|수당|납부액|수수료|사업비|\(\s*(천|백만)?\s*원\s*\)")),
     ("date", re.compile(r"일자|날짜|일시|작성일|신청일|접수일|발급일|기준일|제출일|\d?\s*년\s*월\s*일|확인일|작성\s*년월일")),
 )
-BIRTH_STYLES = (("dot", "1975.03.12"), ("dash", "1975-03-12"), ("dotsp", "1975. 3. 12."), ("kor", "1975년 3월 12일"))
 
 
 def guess_input_kind(label="", text=""):
@@ -1156,14 +1155,29 @@ def fmt_birth(raw, sep=".", final=False):
     return out
 
 
-def fmt_birth_style(raw, style="dot", final=False):
-    """생년월일을 고른 모양으로: dot 1975.03.12 / dash 1975-03-12 / dotsp 1975. 3. 12. / kor 1975년 3월 12일 (8자리가 다 찼을 때만 dotsp·kor 로 바꿈)"""
-    base = fmt_birth(raw, "-" if style == "dash" else ".", final)
-    dg = re.sub(r"\D", "", base)
-    if style in ("dotsp", "kor") and len(dg) == 8:
-        y, m, d = dg[:4], int(dg[4:6]), int(dg[6:8])
-        return f"{y}. {m}. {d}." if style == "dotsp" else f"{y}년 {m}월 {d}일"
-    return base
+def fmt_birth_dot(raw, final=False):
+    """생년월일은 '1975. 3. 12.' 모양 하나로: 19750312 → 1975. 3. 12. (쓰는 도중엔 끝의 '.' 를 붙이지 않아 지우기 쉽게, 6자리 750312 는 마칠 때 1975. 3. 12.)"""
+    t = (raw or "").strip()
+    m = re.fullmatch(r"(\d{4})\D+(\d{1,2})(?:\D+(\d{1,2}))?\D*", t)
+    if m:
+        y, mo, d = m.group(1), m.group(2), m.group(3)
+    else:
+        dg = re.sub(r"\D", "", t)
+        if final and len(dg) == 6:
+            yy = int(dg[:2])
+            dg = ("20" if yy <= datetime.date.today().year % 100 else "19") + dg
+        if not (dg[:2] in ("19", "20") or final):
+            return raw
+        dg = dg[:8]
+        y, mo, d = dg[:4], dg[4:6] or None, dg[6:8] or None
+        if not mo:
+            return y
+    out = f"{y}. {int(mo) if len(mo) == 2 else mo}"
+    if d:
+        out += f". {int(d) if len(d) == 2 else d}"
+        if final:
+            out += "."
+    return out
 
 
 def pick_date_popup(parent, on_pick):
@@ -5418,6 +5432,7 @@ class PageTools:
         b.pack(fill="x", pady=(8, 0))
         ttk.Button(b, text="취소", command=dlg.destroy).pack(side="right")
         ttk.Button(b, text="넣기", command=ok).pack(side="right", padx=4)
+        ttk.Button(b, text="✍ 서명하기", command=lambda: (res.__setitem__("v", {"sign": True}), dlg.destroy())).pack(side="left")
         ent.bind("<Return>", ok)
         dlg.bind("<Escape>", lambda e: dlg.destroy())
         dlg.grab_set()
@@ -5588,6 +5603,9 @@ class PageTools:
         opt = self._pt_cell_prompt(old, bool(old) or from_drag, style)
         self.cv.delete("sel")
         if not opt:
+            return
+        if opt.get("sign"):                                   # [✍ 서명하기]: 이 칸에 바로 서명판
+            self.sign_open(p, rect)
             return
         self.push_undo()
         self.put_text_in_cell(p, rect, opt)
@@ -5804,7 +5822,7 @@ class PageTools:
         self._ffm_open_entry(p, f)
         return True
 
-    def attach_smart_input(self, ent, kind_xy, ctx_label="", initial="", hold=None, always_bar=False):
+    def attach_smart_input(self, ent, kind_xy, ctx_label="", initial="", hold=None, always_bar=False, on_sign=None):
         """입력칸(Entry)에 입력 항목(날짜·생년월일·주민번호·연락처·금액·텍스트)별 자동 서식과 옵션 줄을 붙임.
         kind_xy=(x, y_아래): 캔버스에서 옵션 줄을 둘 자리. always_bar=True 면 항목을 못 알아봐도 옵션 줄을 보여 줌(신청서 칸).
         항목·형식 선택은 칸 이름표별로 기억. 돌려주는 객체: kind, mode(텍스트 줄바꿈/칸에 맞추기), final()=입력을 마칠 때의 글자"""
@@ -5814,9 +5832,8 @@ class PageTools:
         saved = (pr.get("field_kinds") or {}).get(keyname) if keyname else None
         ctx = (ctx_label or "") + " " + (initial or "")
         st = {"kind": guess_input_kind(ctx_label, initial), "bar": None, "win": None, "sub": None,
-              "birth": opts.get("birth") or ("dash" if guess_date_kind(ctx) == "dash" else "dot"),
-              "date": opts.get("date") or guess_date_kind(ctx), "mode": opts.get("mode") or "fit"}
-        if saved in KIND_NAMES:
+              "mode": opts.get("mode") or "fit", "last": "", "dg": ""}
+        if saved in KIND_NAMES and saved != "sign":
             st["kind"] = None if saved == "text" else saved
         elif saved == "none":
             st["kind"] = None
@@ -5824,7 +5841,7 @@ class PageTools:
         def remember():
             if keyname:
                 pr.setdefault("field_kinds", {})[keyname] = st["kind"] or "text"
-                pr.setdefault("field_opts", {})[keyname] = {"birth": st["birth"], "date": st["date"], "mode": st["mode"]}
+                pr.setdefault("field_opts", {})[keyname] = {"mode": st["mode"]}
                 save_conf(self.conf)
 
         def fmt(final=False):
@@ -5836,16 +5853,50 @@ class PageTools:
             if k == "money":
                 return fmt_money(t)
             if k == "birth":
-                return fmt_birth_style(t, st["birth"], final)
+                return fmt_birth_dot(t, True) if final else t
             if k == "date" and final and re.fullmatch(r"\d{8}", t.strip()):
                 try:
-                    return fmt_date(st["date"], datetime.date(int(t[:4]), int(t[4:6]), int(t[6:8])))
+                    return fmt_date("dot", datetime.date(int(t[:4]), int(t[4:6]), int(t[6:8])))
                 except ValueError:
                     return t
             return t
 
+        def birth_prog(dg):
+            if dg[:2] not in ("19", "20"):
+                return None
+            out = dg[:4]
+            if len(dg) > 4:
+                mo = dg[4:6]
+                out += ". " + (str(int(mo)) if len(mo) == 2 else mo)
+            if len(dg) > 6:
+                d = dg[6:8]
+                out += ". " + (str(int(d)) if len(d) == 2 else d)
+            return out
+
         def reformat(_e=None):
-            if st["kind"] in ("phone", "rrn", "birth", "money"):
+            if st["kind"] == "birth":                         # 19750312 → 1975. 3. 12 (끝의 '.' 는 입력을 마칠 때)
+                if _e is not None and _e.keysym in ("Left", "Right", "Home", "End", "Shift_L", "Shift_R", "Control_L", "Control_R", "Tab", "Return", "Escape"):
+                    return
+                t = ent.get()
+                if t == st["last"]:
+                    return
+                if st["last"] and t.startswith(st["last"]):
+                    dg = st["dg"] + re.sub(r"\D", "", t[len(st["last"]):])
+                else:
+                    mt = re.fullmatch(r"(\d{4})\D+(\d{1,2})(?:\D+(\d{1,2}))?\D*", t.strip())
+                    if mt:                                       # 지우거나 붙여넣은 경우: 구분 기호로 연·월·일을 나눠 읽음 (월 한 자리는 '03' 으로)
+                        dg = mt.group(1) + (mt.group(2).zfill(2) if mt.group(3) else mt.group(2)) + (mt.group(3) or "")
+                    else:
+                        dg = re.sub(r"\D", "", t)
+                st["dg"] = dg[:8]
+                out = birth_prog(st["dg"])
+                if out is not None and out != t:
+                    ent.delete(0, "end")
+                    ent.insert(0, out)
+                    ent.icursor("end")
+                st["last"] = ent.get()
+                return
+            if st["kind"] in ("phone", "rrn", "money"):
                 if _e is not None and _e.keysym in ("Left", "Right", "Home", "End", "Shift_L", "Shift_R", "Control_L", "Control_R", "Tab", "Return", "Escape"):
                     return
                 new = fmt()
@@ -5863,24 +5914,14 @@ class PageTools:
         def pick_cal():
             if hold:
                 hold(True)
-            pick_date_popup(self.root, lambda d_: (set_text(fmt_date(st["date"], d_)), hold and self.root.after(250, lambda: hold(False))))
+            pick_date_popup(self.root, lambda d_: (set_text(fmt_date("dot", d_)), hold and self.root.after(250, lambda: hold(False))))
 
         def choose(k):
             st["kind"] = None if k in ("text", "none") else k
+            st["last"], st["dg"] = "", ""
             remember()
             rebuild_bar()
             reformat()
-            ent.focus_set()
-
-        def cycle(key, table):
-            keys = [x for x, _ in table]
-            st[key] = keys[(keys.index(st[key]) + 1) % len(keys)] if st[key] in keys else keys[0]
-            remember()
-            rebuild_bar()
-            if key == "birth":
-                nw = fmt_birth_style(ent.get(), st["birth"], True)
-                if nw != ent.get():
-                    set_text(nw)
             ent.focus_set()
 
         def rebuild_bar():
@@ -5899,11 +5940,11 @@ class PageTools:
             r1 = tk.Frame(bar, bg=bg)
             r1.pack(fill="x")
             tk.Label(r1, text="입력 항목", bg=bg, fg="#7a5b00", font=("맑은 고딕", 9, "bold")).pack(side="left", padx=(4, 3))
-            for kk in ("date", "birth", "rrn", "phone", "money", "text"):
-                on = (st["kind"] or "text") == kk
+            for kk in ("date", "birth", "rrn", "phone", "money", "text") + (("sign",) if on_sign else ()):
+                on = (st["kind"] or "text") == kk and kk != "sign"
                 tk.Button(r1, text=KIND_NAMES[kk], takefocus=0, font=fnt, padx=5, pady=0, bd=2 if on else 1,
                           relief="sunken" if on else "raised", bg="#ffd54f" if on else "#f4f4f4",
-                          command=lambda kk=kk: choose(kk)).pack(side="left", padx=1, pady=2)
+                          command=(lambda kk=kk: choose(kk)) if kk != "sign" else on_sign).pack(side="left", padx=1, pady=2)
             r2 = tk.Frame(bar, bg=bg)
             r2.pack(fill="x")
             kk = st["kind"] or "text"
@@ -5916,12 +5957,11 @@ class PageTools:
                 tk.Label(r2, text=t, bg=bg, fg="#555", font=("맑은 고딕", 9)).pack(side="left", padx=4, pady=2)
             if kk == "date":
                 for nm, dd in (("오늘", 0), ("어제", -1), ("내일", 1)):
-                    b2(nm, lambda dd=dd: set_text(fmt_date(st["date"], datetime.date.today() + datetime.timedelta(days=dd))))
+                    b2(nm, lambda dd=dd: set_text(fmt_date("dot", datetime.date.today() + datetime.timedelta(days=dd))))
                 b2("📅 달력", pick_cal)
-                b2("형식: " + fmt_date(st["date"]) + " ▸", lambda: cycle("date", DATE_FORMATS))
+                hint("2026. 12. 19. 모양으로 들어갑니다")
             elif kk == "birth":
-                b2("형식: " + dict(BIRTH_STYLES)[st["birth"]] + " ▸", lambda: cycle("birth", BIRTH_STYLES))
-                hint("19750312 처럼 숫자만 쓰세요")
+                hint("19750312 처럼 숫자만 쓰면 1975. 3. 12. 로 바뀝니다")
             elif kk == "rrn":
                 hint("숫자 13자리만 쓰면 750312-1234567 로 바뀝니다")
             elif kk == "phone":
@@ -5944,8 +5984,8 @@ class PageTools:
 
         def menu(ev):
             m = tk.Menu(ent, tearoff=0)
-            for k_, nm in (("date", "날짜"), ("birth", "생년월일"), ("rrn", "주민번호"), ("phone", "연락처"), ("money", "금액"), ("text", "텍스트 (자동 서식 없음)")):
-                m.add_command(label=("● " if (st["kind"] or "text") == k_ else "   ") + nm, command=lambda k_=k_: choose(k_))
+            for k_, nm in (("date", "날짜"), ("birth", "생년월일"), ("rrn", "주민번호"), ("phone", "연락처"), ("money", "금액"), ("text", "텍스트 (자동 서식 없음)")) + ((("sign", "서명"),) if on_sign else ()):
+                m.add_command(label=("● " if (st["kind"] or "text") == k_ and k_ != "sign" else "   ") + nm, command=(lambda k_=k_: choose(k_)) if k_ != "sign" else on_sign)
             if hold:
                 hold(True)
                 m.bind("<Unmap>", lambda _e: self.root.after(250, lambda: hold(False)))
@@ -5981,7 +6021,10 @@ class PageTools:
                        highlightthickness=2, highlightbackground="#2b6cb0", insertbackground="#000")
         win = self.cv.create_window(x0, y0, window=ent, anchor="nw", width=max(40, int(x1 - x0)), height=max(int(y1 - y0), px + 8))
         e = {"ent": ent, "win": win, "done": False}
-        si = self.attach_smart_input(ent, (x0, y1), f.get("label", ""), f.get("initial", ""), always_bar=True)
+        def do_sign():                                    # 입력 항목 [서명]: 입력창을 닫고 이 칸에 바로 서명판
+            self._ffm_close_entry(commit=False)
+            self.root.after(30, lambda: self.sign_open(p, fitz.Rect(f["rect"]), f.get("label", "")))
+        si = self.attach_smart_input(ent, (x0, y1), f.get("label", ""), f.get("initial", ""), always_bar=True, on_sign=do_sign)
         if f.get("initial"):
             ent.insert(0, f["initial"])
             ent.select_range(0, "end")
@@ -7127,8 +7170,7 @@ class App(PageTools):
 
         self.swatch = color_opts(self.opt["mark"], self.mark_color, ("#ffe600", "#7cf27c", "#7fd3ff", "#ff9ecb"),
                                  self.set_color, "지금 색칠 색 (누르면 색상표)")
-        sb = self.sign_btn = ttk.Button(self.toolbtns, text="✍ 서명", width=7, command=self.sign_start)   # 글자수정 버튼 바로 오른쪽에 나타남
-        Tooltip(sb, "손글씨 서명 — 서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열립니다. (서명 칸은 보라색 ✍ 로 표시되어 바로 눌러도 됩니다)")
+        self.sign_btn = None                                  # 서명은 칸·범위를 정하면 나오는 입력 항목의 [서명] 으로 (1.1.33 에서 도구 줄 단추 없앰)
         ecf = ttk.Frame(self.opt["edit"])                     # 두 줄 체크박스: 높이를 PDF병합 등 아래 메뉴 버튼과 같게 고정 (도구를 바꿀 때 화면이 출렁이지 않게)
         ecf.pack(side="left", padx=(6, 0))
         _bg = self.tcolor("bg") or ttk.Style().lookup("TFrame", "background") or self.root.cget("bg")
@@ -9849,7 +9891,7 @@ class App(PageTools):
         "\n"
         "⑤ 손글씨 서명\n"
         "    '서명·(인)·날인'이 적힌 칸은 보라색 ✍ 서명 칸 — 누르면 서명판이 열립니다.\n"
-        "    다른 곳은 도구 옆 [✍ 서명] 단추 → 칸 클릭(또는 끌기), 또는 오른쪽 클릭 → '여기에 서명하기'\n"
+        "    다른 곳은 칸을 클릭하거나 끌어서 범위를 정하면 나오는 [입력 항목] 의 [서명], 또는 오른쪽 클릭 → '여기에 서명하기'\n"
         "    서명판의 점선 = 서명 칸 크기 그대로 — 점선 밖으로는 써지지 않고, 칸 밖으로 넘치지 않습니다.\n"
         "    마우스·펜·터치로 쓰고 [서명 넣기] — 펜(붓펜·볼펜·만년필)·굵기·🎲 다른 느낌·쓴 그대로 선택,\n"
         "    💾 이 서명 저장 → 다른 PDF에서도 [🔴 저장된 서명·도장 불러오기]로 사용\n"

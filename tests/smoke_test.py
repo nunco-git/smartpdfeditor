@@ -999,12 +999,26 @@ ent_.destroy()
 ent_ = tk.Entry(app.cv)
 si_ = app.attach_smart_input(ent_, (10, 10), "생년월일", "")
 ent_.insert(0, "750312")
-check(si_.final() == "1975.03.12", "6자리 생년월일 마무리 변환")
+check(si_.final() == "1975. 3. 12.", "6자리 생년월일 마무리 변환")
 ent_.destroy()
 check(S.fmt_money("1234567") == "1,234,567" and S.fmt_money("12a34") == "1,234" and S.fmt_money("") == "" and S.fmt_money("0123") == "123", "금액 3자리 쉼표")
 check(S.guess_input_kind("지급액") == "money" and S.guess_input_kind("", "1,200,000원") == "money" and S.guess_input_kind("성명") is None, "금액 칸 판단")
-check(S.fmt_birth_style("19750312", "dash") == "1975-03-12" and S.fmt_birth_style("19750312", "dotsp") == "1975. 3. 12."
-      and S.fmt_birth_style("19750312", "kor") == "1975년 3월 12일" and S.fmt_birth_style("1975031", "kor") == "1975.03.1", "생년월일 형식 선택")
+check(S.fmt_birth_dot("19750312", True) == "1975. 3. 12." and S.fmt_birth_dot("750312", True) == "1975. 3. 12." and S.fmt_birth_dot("010203", True) == "2001. 2. 3."
+      and S.fmt_birth_dot("1975.03.12", True) == "1975. 3. 12." and S.fmt_birth_dot("1975-3-2", True) == "1975. 3. 2.", "생년월일 2016. 12. 19. 모양 하나")
+_ent = tk.Entry(app.cv); app.cv.create_window(5, 5, window=_ent); pump(0.2); _ent.focus_force(); pump(0.2)
+_si = app.attach_smart_input(_ent, (10, 10), "생년월일", "")
+for _ch in "19750312":
+    _ent.insert("end", _ch); _ent.event_generate("<KeyRelease>", keysym=_ch); pump(0.05)
+check(_ent.get() == "1975. 3. 12" and _si.final() == "1975. 3. 12.", f"생년월일 한 글자씩 입력: {_ent.get()!r} → {_si.final()!r}")
+_ent.delete(len(_ent.get()) - 1, "end"); _ent.event_generate("<KeyRelease>", keysym="BackSpace"); pump(0.05)
+check(_ent.get() == "1975. 3. 1", f"지우기가 막히지 않음: {_ent.get()!r}")
+_ent.destroy()
+_ent = tk.Entry(app.cv)
+_si = app.attach_smart_input(_ent, (10, 10), "작성일", "", on_sign=lambda: None)
+_ent.insert(0, "20261219")
+check(_si.final() == "2026. 12. 19.", f"날짜 8자리 → 2026. 12. 19.: {_si.final()!r}")
+check(_si.bar_buttons() >= 11, f"입력 항목 줄에 서명 단추 포함: {_si.bar_buttons()}")
+_ent.destroy()
 _pg = app.doc[0]
 _pg.insert_text((300, 600), "x", fontsize=1)
 _r = S.fitz.Rect(300, 620, 360, 650)
@@ -1030,6 +1044,28 @@ ent_ = tk.Entry(app.cv)
 si_ = app.attach_smart_input(ent_, (10, 10), "작성일", "")
 check(si_.kind == "date" and si_.bar_buttons() >= 10, "날짜 칸: 항목 선택 + 오늘·어제·내일·달력 버튼")
 ent_.destroy()
+
+step("입력 항목 [서명] → 서명판 연결")
+_called = []
+_orig_sign = app.sign_open
+app.sign_open = lambda pp, rr, lab="": _called.append((pp, tuple(round(v) for v in rr)))
+app.mode.set("edit")
+app._ffm_open_entry(0, {"label": "서명란", "rect": S.fitz.Rect(300, 700, 420, 740), "size": 11.0})
+pump(0.3)
+_bar = app._ffm["entry"]["ent"]
+_btns = [w for w in app.cv.winfo_children() if w.winfo_class() == "Frame" for r_ in w.winfo_children() for w in r_.winfo_children() if w.winfo_class() == "Button"] if False else []
+for fr_ in app.cv.winfo_children():
+    for r_ in fr_.winfo_children() if fr_.winfo_class() == "Frame" else []:
+        for b_ in r_.winfo_children():
+            if b_.winfo_class() == "Button" and b_.cget("text") == "서명":
+                _btns.append(b_)
+check(len(_btns) == 1, f"입력 항목 줄에 서명 단추: {len(_btns)}")
+if _btns:
+    _btns[0].invoke()
+    pump(0.5)
+check(_called == [(0, (300, 700, 420, 740))], f"서명 단추 → 이 칸으로 서명판: {_called}")
+app.sign_open = _orig_sign
+check(app._ffm.get("entry") is None, "입력창은 닫힘")
 
 step("종료")
 for t in app.tabs:
