@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.26"
+APP_VER = "1.1.27"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -2249,6 +2249,19 @@ def fmt_pages(pages):
             i += 1
     return ", ".join(out)
 
+
+
+def free_right(page, words, rect, x0):
+    """rect 와 같은 줄에서, x0 부터 오른쪽으로 글자가 없는 곳의 끝 x (다음 글자 앞 또는 오른쪽 여백)"""
+    pr = page.rect
+    lim = pr.x1 - max(18.0, pr.width * 0.05)
+    ya, yb = rect.y0 + rect.height * 0.25, rect.y1 - rect.height * 0.25
+    for w in words:
+        if w[3] < ya or w[1] > yb:
+            continue
+        if w[0] >= rect.x1 - 1 and w[0] < lim:
+            lim = w[0] - 2
+    return max(lim, rect.x1)
 
 def color_tuple(c):
     try:
@@ -10289,6 +10302,10 @@ class App(PageTools):
             self._apply_edits(page, edits)
 
     def _apply_edits(self, page, edits):
+        try:                                                 # 지우기 전에 쪽의 글자 위치 확보 (새 글자가 길 때 오른쪽 빈 자리를 쓰려고)
+            words_ = page.get_text("words")
+        except Exception:
+            words_ = []
         found = {}                                           # 지우기 전에 원래 글꼴부터 확보 (지우면 쓰이지 않는 글꼴은 사라짐)
         if self.keep_font.get():
             for e_ in edits:
@@ -10334,6 +10351,8 @@ class App(PageTools):
             w = sum(r[0][3].text_length(r[1], fontsize=size) for r in runs)
             box = ex[2] if len(ex) > 2 else None                 # (x0, x1, 왼쪽|가운데|오른쪽): 이 칸 안에서 정렬
             maxw = (box[1] - box[0]) if box else fitz.Rect(rect).width
+            if not box and maxw > 0:                         # 칸이 정해지지 않았으면 오른쪽 빈 자리(다음 글자 앞·오른쪽 여백)까지 쓴다
+                maxw = max(maxw, free_right(page, words_, fitz.Rect(rect), origin[0]) - origin[0])
             size0 = size
             if self.autofit.get() and maxw > 0 and w > maxw * 1.02:
                 size = max(4, size * maxw / w)

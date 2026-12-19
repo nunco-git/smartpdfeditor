@@ -259,6 +259,17 @@ app.do_undo()
 pump(0.2)
 check("Hello" in app.doc[0].get_text(), "되돌린 뒤 원래 글자")
 
+step("긴 글자로 고쳐도 크기 유지 (오른쪽 빈 자리 사용)")
+if it:
+    app.push_undo()
+    long_ = "Hello World 길게 늘려서 쓰는 글자"
+    app.apply_edits(app.doc[0], [(it["rect"], it["origin"], it["size"], it["color"], False, long_)])
+    sz_ = [sp["size"] for b_ in app.doc[0].get_text("dict")["blocks"] if b_.get("lines")
+           for l_ in b_["lines"] for sp in l_["spans"] if "길게" in sp["text"] or "Hello" in sp["text"]]
+    check(bool(sz_) and min(sz_) >= it["size"] * 0.95, f"글자 크기 유지: 원래 {it['size']:.1f} → {sz_}")
+    app.do_undo()
+    pump(0.2)
+
 step("찾아 바꾸기 핵심 (회전된 쪽 포함)")
 page = app.doc[1]
 with S.unrotated(page):
