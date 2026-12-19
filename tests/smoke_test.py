@@ -1259,6 +1259,32 @@ for nv, vv, _a, _b in _st["rows"]:
 _st["save"]()
 check(any(x["name"] == "직위" and x["value"] == "과장" for x in app.conf["prefs"]["my_info"]), "내 정보 편집 저장")
 
+step("암호 문서도 자동 복구")
+_te = app.tab
+_te.password = "pw-1234"
+app.push_undo(); app.doc[0].insert_text((100, 760), "SECRETDOC", fontname="korea", fontsize=12); app.dirty = True
+app.rec_save_tab(_te)
+_pe, _me = app.rec_paths(_te._rid)
+check(os.path.exists(_pe), "암호 문서도 복구 사본 생성")
+_chk = S.fitz.open(_pe)
+check(_chk.needs_pass and _chk.authenticate("pw-1234") and "SECRETDOC" in _chk[0].get_text(), "사본도 같은 암호로 잠겨 있음 (암호 없이는 못 엶)")
+_chk.close()
+check(not S.fitz.open(_pe).authenticate("틀린암호"), "틀린 암호로는 안 열림")
+_mm = _json.load(open(_me, encoding="utf-8")); _mm["pid"] = 999999; _json.dump(_mm, open(_me, "w", encoding="utf-8"))
+_ntabs = len(app.tabs)
+_oa, _op = S.messagebox.askyesno, S.ask_password
+S.messagebox.askyesno = lambda *a_, **k_: True
+S.ask_password = lambda *a_, **k_: "pw-1234"
+app.rec_offer(); pump(0.5)
+S.messagebox.askyesno, S.ask_password = _oa, _op
+check(len(app.tabs) == _ntabs + 1 and app.tab.password == "pw-1234" and "SECRETDOC" in app.doc[0].get_text(), "암호 입력 후 복구본으로 열림 (암호도 이어받음)")
+check(not os.path.exists(_pe), "복구 후 사본 정리")
+_rt = app.tab
+app.switch_tab(_te)
+app.tabs.remove(_rt); app.tabbar.forget(_rt.frame); app.rec_forget(_rt)
+_te.password = None
+app.rec_forget(_te)
+
 step("종료")
 for t in app.tabs:
     t._dirty = False

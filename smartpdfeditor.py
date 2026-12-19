@@ -256,7 +256,7 @@ def stats_call(url, method, body):
 RECOVER_DIR = os.path.join(CONF_DIR, "recovery")          # 자동 복구: 수정 중인 문서의 임시 사본
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.2.0"
+APP_VER = "1.2.1"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -7903,8 +7903,8 @@ class App(PageTools):
             if getattr(t, "_rec_key", None) is not None:
                 self.rec_forget(t)                              # 저장해서 깨끗해진 문서는 복구 사본 지움
             return
-        if t.password or getattr(t.doc, "needs_pass", False) or getattr(t.doc, "is_encrypted", False):
-            return                                              # 암호 문서는 암호 없는 사본을 남기지 않음
+        if not t.password and (getattr(t.doc, "needs_pass", False) or getattr(t.doc, "is_encrypted", False)):
+            return                                              # 암호를 모르는 채 열린 문서(편집 제한 등)는 같은 보호를 못 걸어서 저장하지 않음
         key = (getattr(t, "_seq", 0), len(t.undo), len(t.redo), len(t.doc))
         if getattr(t, "_rec_key", None) == key:
             return
@@ -7912,14 +7912,15 @@ class App(PageTools):
         if not getattr(t, "_rid", None):
             t._rid = uuid.uuid4().hex[:10]
         pdf, meta = self.rec_paths(t._rid)
-        data = t.doc.tobytes(garbage=0, deflate=True)
+        enc = ({"encryption": fitz.PDF_ENCRYPT_AES_256, "user_pw": t.password, "owner_pw": t.password} if t.password else {})
+        data = t.doc.tobytes(garbage=0, deflate=True, **enc)      # 암호 문서는 같은 암호를 걸어서 저장 (사본도 암호 없이는 못 엶)
         if len(data) > 300 * 1024 * 1024:
             return
         with open(pdf + ".tmp", "wb") as f:
             f.write(data)
         os.replace(pdf + ".tmp", pdf)
         with open(meta, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "path": t.path or "", "name": t.title, "time": time.time(), "page": t.page_no}, f, ensure_ascii=False)
+            json.dump({"pid": os.getpid(), "path": t.path or "", "name": t.title, "time": time.time(), "page": t.page_no, "enc": bool(t.password)}, f, ensure_ascii=False)
         t._rec_key = key
 
     def rec_offer(self):
@@ -7953,8 +7954,19 @@ class App(PageTools):
                               for m, _, _ in found[:8])
             if messagebox.askyesno(APP, "프로그램이 갑자기 꺼진 흔적이 있습니다.\n수정하던 문서를 복구할까요?\n\n" + lines +
                                         "\n\n[예] 탭으로 열어 드립니다. 확인하고 저장(Ctrl+S)하면 원래 파일에 반영됩니다.\n[아니요] 복구 사본을 지웁니다."):
-                for m, pdf, mf in found:
-                    self.rec_open(m, pdf)
+                kept = []
+                for x in found:
+                    if self.rec_open(x[0], x[1]):
+                        for fp in (x[1], x[2]):                  # 연 것은 사본을 지움 (이제 탭에서 수정됨 상태로 있고, 다시 자동 저장됨)
+                            try:
+                                os.remove(fp)
+                            except OSError:
+                                pass
+                    else:
+                        kept.append(x)
+                if kept:
+                    messagebox.showinfo(APP, f"복구하지 않은 {len(kept)}개는 임시 사본을 그대로 두었습니다. 다음에 켤 때 다시 물어봅니다.")
+                return
             for m, pdf, mf in found:
                 for fp in (pdf, mf):
                     try:
@@ -7965,18 +7977,25 @@ class App(PageTools):
             log_error("자동 복구 안내", sys.exc_info())
 
     def rec_open(self, m, pdf):
+        pw = None
         try:
             with open(pdf, "rb") as f:
-                doc = open_pdf(f.read(), None)
+                data = f.read()
+            if m.get("enc"):                                     # 암호 문서: 열 때 쓰던 암호를 다시 물음
+                doc, pw = open_pdf_ask(data, (m.get("name") or "문서") + " (복구본)", self.root)
+                if doc is None:
+                    return False
+            else:
+                doc = open_pdf(data, None)
         except Exception as ex:
             messagebox.showerror(APP, f"'{m.get('name')}' 을(를) 복구하지 못했습니다:\n{ex}")
-            return
+            return False
         orig = m.get("path") or ""
         for t in list(self.tabs):                               # 같은 파일이 이미 열려 있으면 그 탭을 복구본으로 바꿈
             if orig and t.path and os.path.normcase(t.path) == os.path.normcase(orig) and not t._dirty:
                 self.close_tab(t)
         t = DocTab()
-        t.doc, t.path, t.password = doc, (orig or None), None
+        t.doc, t.path, t.password = doc, (orig or None), pw
         t.page_no = min(max(0, int(m.get("page", 0) or 0)), len(doc) - 1)
         t._dirty = True
         t.frame = ttk.Frame(self.tabbar, height=1)
@@ -7986,6 +8005,7 @@ class App(PageTools):
         self.fit_tabs_later()
         self.switch_tab(t)
         self.status.set(f"'{t.title}' 을(를) 복구했습니다. 확인한 뒤 저장(Ctrl+S)하면 원래 파일에 반영됩니다.")
+        return True
 
     def open_file(self, p, page=None):
         p = os.path.abspath(p)
