@@ -256,7 +256,7 @@ def stats_call(url, method, body):
 RECOVER_DIR = os.path.join(CONF_DIR, "recovery")          # 자동 복구: 수정 중인 문서의 임시 사본
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.2.2"
+APP_VER = "1.2.3"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -492,7 +492,7 @@ HELP_SECTIONS = [
         ("키", "Esc", "글자 수정 도구로 · 창 닫기"),
     ]),
     ("알아두기", "pdf", [
-        "스캔한(그림으로 된) PDF는 글자 정보가 없어 글자 수정·찾기가 되지 않습니다. 고치려면 범위를 끌어서 그 자리에 새 글자를 넣으세요.",
+        "스캔한(그림으로 된) PDF는 글자 정보가 없어 글자 수정·찾기가 되지 않습니다 → [파일 → 스캔본 글자 인식]으로 검색되는 PDF로 바꿀 수 있습니다.",
         "암호가 걸린 PDF는 열 때 암호를 물어봅니다(3번까지). 저장할 때는 입력한 암호로 다시 암호가 걸립니다. 병합할 때도 파일마다 암호를 물어봅니다.",
         "[도움말 → 바로가기 만들기]에서 바탕화면 바로가기를 만들고, 작업표시줄·시작 화면 고정은 안내에 따라 오른쪽 클릭으로 직접 눌러 주세요. 버전은 1.1.01, 1.1.02 … 처럼 끝 두 자리로 올라갑니다.",
         "[파일 → PDF 병합] 또는 도구줄의 [🔗 병합]으로 여러 PDF를 하나로 합칩니다 (같은 파일을 여러 번 넣거나, 가져올 쪽을 순서 없이 지정하거나, 쪽마다 회전할 수 있습니다).",
@@ -4296,7 +4296,7 @@ class PageTools:
                     found[iid] = (p, h)
             tv.selection_set(tv.get_children())
             if not found:
-                info.set("찾은 것이 없습니다." + ("" if n_text else " (글자가 없는 스캔본이라 찾을 수 없습니다. 해당 부분은 [감추기]로 직접 가려 주세요.)"))
+                info.set("찾은 것이 없습니다." + ("" if n_text else " (글자가 없는 스캔본입니다. 먼저 [파일 → 스캔본 글자 인식]으로 글자를 인식하세요.)"))
             else:
                 info.set(f"{len(found)}건을 찾았습니다. 모두 선택된 상태입니다. 목록을 두 번 누르면 그 쪽으로 이동합니다.")
 
@@ -7284,6 +7284,7 @@ class App(PageTools):
         fm.add_command(label="PDF 용량 줄이기...", command=self.shrink_dialog)
         fm.add_command(label="워드·엑셀·한글 문서로 내보내기...", command=self.export_dialog)
         fm.add_command(label="그림 파일로 변환 (PNG·JPG)...", command=self.images_dialog)
+        fm.add_command(label="스캔본 글자 인식 (검색되는 PDF로)...", command=self.ocr_dialog)
         fm.add_separator()
         fm.add_command(label="탭 닫기", accelerator="Ctrl+W", command=lambda: self.close_tab(self.tab))
         fm.add_command(label="종료", command=self.on_close)
@@ -7306,6 +7307,7 @@ class App(PageTools):
         em.add_command(label="쪽 전체 글자 목록으로 편집...", command=self.page_edit_dialog)
         em.add_command(label="📋 내 정보로 이 쪽 채우기...", command=self.my_info_fill_dialog)
         em.add_command(label="내 정보 편집...", command=self.my_info_dialog)
+        em.add_command(label="스캔본 글자 고치기 (현재 쪽)...", command=self.scan_edit_dialog)
         em.add_separator()
         em.add_checkbutton(label="원래 글꼴 유지해서 수정 (없는 글자만 기본 글꼴)", variable=self.keep_font)
         mb.add_cascade(label="편집", menu=em)
@@ -10155,7 +10157,7 @@ class App(PageTools):
         if self.doc:
             n = len(self.items_for(self.page_no))
             self.status.set(f"{self.page_no + 1}쪽: {n}개 편집 대상 · 글자를 클릭하면 수정합니다." if n
-                            else "이 쪽에서 글자를 찾지 못했습니다 (스캔 이미지 PDF면 고칠 곳을 마우스로 끌어 범위를 정해 입력하세요).")
+                            else "이 쪽에서 글자를 찾지 못했습니다 (스캔 이미지 PDF면 [편집 → 스캔본 글자 고치기]를 쓰세요).")
 
     def annots_for(self, p):
         if p not in self.annot_cache:
@@ -11659,7 +11661,7 @@ class App(PageTools):
                 return
             toc = {"runs": runs}
         elif not lines:
-            messagebox.showinfo(APP, "글자를 찾지 못했습니다. (스캔 이미지 PDF는 글자가 없어 찾을 수 없습니다.)")
+            messagebox.showinfo(APP, "글자를 찾지 못했습니다. (스캔 이미지 PDF는 먼저 [스캔본 글자 인식]을 해 주세요.)")
             return
         dlg = Popup(self.root)
         dlg.title("자동 북마크 만들기 (목차 쪽 기준)" if toc else "자동 북마크 만들기 (제목 글자 기준)")
@@ -13760,7 +13762,8 @@ class App(PageTools):
         ttk.Checkbutton(frm, text="엑셀: 쪽마다 시트 나누기 (끄면 시트 1개)", variable=split).pack(anchor="w", pady=(6, 0))
         gap = tk.BooleanVar(value=True)
         ttk.Checkbutton(frm, text="엑셀: 쪽 사이에 빈 줄 넣기 (시트 1개일 때)", variable=gap).pack(anchor="w")
-        ocr = tk.BooleanVar(value=False)                       # 글자 인식 기능은 메뉴에서 뺌 (스캔 쪽은 그림으로 내보냄)
+        ocr = tk.BooleanVar(value=True)
+        ttk.Checkbutton(frm, text="스캔본(글자가 없는 쪽)은 글자 인식해서 변환", variable=ocr).pack(anchor="w", pady=(8, 0))
         ttk.Label(frm, text="※ PDF는 원래 글줄 배치만 저장된 형식이라 복잡한 편집 서식은\n   똑같이 재현되지 않을 수 있습니다. 변환 후 확인해주세요.",
                   foreground="#666").pack(anchor="w", pady=(6, 0))
         go = {"v": None}
