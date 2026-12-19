@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.27"
+APP_VER = "1.1.28"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -404,7 +404,7 @@ HELP_SECTIONS = [
     ("편집 도구", "t_edit", [
         ("소", "수정 — 글자 고치기"),
         "글자를 클릭 → 새 글자 입력 → Enter. 글자 크기·굵게도 바꿀 수 있습니다.",
-        "[편집] 메뉴: 줄 단위/조각 단위, 새 글자가 길면 글자 크기 줄이기.  Ctrl+H 찾아 바꾸기",
+        "[편집] 메뉴: 줄 단위/조각 단위, 새 글자가 길면 크기조정.  Ctrl+H 찾아 바꾸기",
         ("소", "수정 — 빈 칸에 글자 넣기"),
         "글자가 없는 칸을 클릭하면 그 칸에, 끌어서 범위를 정하면 그 범위에 글자를 정렬해서 넣습니다. (선이 없는 서류·스캔본은 범위 끌기, 기존 내용 지우고 쓰기 가능)",
         "넣은 글자를 다시 클릭하면 내용·정렬을 고치는 창이 열립니다. Ctrl+클릭 = 칸 안의 다른 글자도 같은 창으로 (정렬 자동 인식).",
@@ -6620,7 +6620,7 @@ class App(PageTools):
         em.add_command(label="글자 수정 단위", state="disabled")
         em.add_radiobutton(label="    줄 단위", value="line", variable=self.unit, command=self.reload_items)
         em.add_radiobutton(label="    조각 단위", value="span", variable=self.unit, command=self.reload_items)
-        em.add_checkbutton(label="새 글자가 길면 글자 크기 줄이기", variable=self.autofit)
+        em.add_checkbutton(label="새 글자가 길면 크기조정", variable=self.autofit)
         em.add_command(label="쪽 전체 글자 목록으로 편집...", command=self.page_edit_dialog)
         em.add_command(label="스캔본 글자 고치기 (현재 쪽)...", command=self.scan_edit_dialog)
         em.add_separator()
@@ -6866,8 +6866,14 @@ class App(PageTools):
                                  self.set_color, "지금 색칠 색 (누르면 색상표)")
         sb = self.sign_btn = ttk.Button(self.toolbtns, text="✍ 서명", width=7, command=self.sign_start)   # 글자수정 버튼 바로 오른쪽에 나타남
         Tooltip(sb, "손글씨 서명 — 서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열립니다. (서명 칸은 보라색 ✍ 로 표시되어 바로 눌러도 됩니다)")
-        ec = ttk.Checkbutton(self.opt["edit"], text="기존 내용 삭제 후 입력", variable=self.edit_clear_first)
-        ec.pack(side="left", padx=(6, 0))
+        ttk.Style().configure("Small.TCheckbutton", font=("맑은 고딕", 8), padding=0)
+        ecf = ttk.Frame(self.opt["edit"])                     # 두 줄로 쌓아서 글자 크기를 줄여 배치
+        ecf.pack(side="left", padx=(6, 0))
+        ec = ttk.Checkbutton(ecf, text="기존 내용 삭제 후 입력", variable=self.edit_clear_first, style="Small.TCheckbutton")
+        ec.pack(side="top", anchor="w")
+        af = ttk.Checkbutton(ecf, text="새 글자가 길면 크기조정", variable=self.autofit, style="Small.TCheckbutton")
+        af.pack(side="top", anchor="w")
+        Tooltip(af, "켜면 새 글자가 원래 자리보다 길 때, 오른쪽 빈 자리를 먼저 쓰고 그래도 모자라면 글자 크기를 줄입니다. 끄면 원래 크기를 그대로 유지합니다. ([편집] 메뉴와 같은 설정)")
         Tooltip(ec, "켜면 글자를 클릭할 때마다 기존 내용이 지워진 상태로 입력창이 열려 바로 새 내용을 쓸 수 있습니다. (Enter만 누르면 지우기만, Esc = 취소)")
         hf = self.opt["hide"]
         ttk.Label(hf, text="덮는 색").pack(side="left", padx=(6, 2))
