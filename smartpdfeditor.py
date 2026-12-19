@@ -256,7 +256,7 @@ def stats_call(url, method, body):
 RECOVER_DIR = os.path.join(CONF_DIR, "recovery")          # 자동 복구: 수정 중인 문서의 임시 사본
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.2.3"
+APP_VER = "1.2.4"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -13896,17 +13896,6 @@ class App(PageTools):
             return
         import pdfconv
         eng, desc, _aux = pdfconv.ocr_engine()
-        if pdfconv.IS_WIN and not (eng == "tesseract" and "한글" in desc) and not self.conf["prefs"].get("no_ocr_ask"):
-            ans = messagebox.askyesnocancel(APP, "더 정확한 글자 인식 프로그램(Tesseract + 한글 데이터, 약 60MB)이 설치돼 있지 않습니다.\n"
-                                            "지금 자동으로 설치할까요?\n(인터넷 연결이 필요하고, 관리자 권한 확인 창이 뜰 수 있습니다)\n\n"
-                                            "[예] 설치   [아니요] 지금 있는 기본 인식으로 진행(다음부터 묻지 않음)   [취소] 그만두기")
-            if ans is None:
-                return
-            if ans:
-                self.install_ocr(then=self.ocr_dialog)
-                return
-            self.conf["prefs"]["no_ocr_ask"] = True
-            save_conf(self.conf)
         if not eng:
             messagebox.showwarning(APP, desc)
             return
