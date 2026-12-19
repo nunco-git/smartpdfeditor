@@ -1067,6 +1067,31 @@ check(_called == [(0, (300, 700, 420, 740))], f"서명 단추 → 이 칸으로 
 app.sign_open = _orig_sign
 check(app._ffm.get("entry") is None, "입력창은 닫힘")
 
+step("입력 항목 [체크리스트]")
+app.mode.set("edit")
+_rc = S.fitz.Rect(300, 760, 340, 780)
+def _checks_here():
+    return len(app.doc[0].get_drawings())
+def _find_btn(txt):
+    for fr_ in app.cv.winfo_children():
+        for r_ in fr_.winfo_children() if fr_.winfo_class() == "Frame" else []:
+            for b_ in r_.winfo_children():
+                if b_.winfo_class() == "Button" and b_.cget("text") == txt:
+                    return b_
+for _round in (1, 2):
+    _n0 = _checks_here()
+    app._ffm_open_entry(0, {"label": "비고", "rect": _rc, "size": 11.0})
+    pump(0.3)
+    _b = _find_btn("체크리스트")
+    check(_b is not None, "입력 항목 줄에 체크리스트 단추")
+    if _b:
+        _b.invoke()
+        pump(0.5)
+    _n1 = _checks_here()
+    check((_n1 > _n0) if _round == 1 else (_n1 < _n0), f"체크 {_round}회째({'표시' if _round == 1 else '해제'}): 그림 {_n0} → {_n1}")
+check(app._ffm.get("entry") is None, "입력창은 닫힘")
+check(not hasattr(app, "detect_scale_cells"), "평가 척도 자동 체크칸 기능 삭제")
+
 step("종료")
 for t in app.tabs:
     t._dirty = False

@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.33"
+APP_VER = "1.1.34"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -411,7 +411,7 @@ HELP_SECTIONS = [
         ("소", "수정 — 신청서는 PDF 위에 바로 입력"),
         "신청서·서식처럼 입력칸이 2개 이상 감지되는 쪽은 수정 도구에서 칸이 자동으로 표시됩니다. (파란 칸 = 입력, 주황 칸 = 체크, 보라 칸 = 서명)",
         "파란 칸·빈 칸을 클릭하거나 범위를 끌면 팝업 없이 그 자리에 바로 입력됩니다. Enter/Tab = 적용하고 다음 칸, Esc = 취소. 끌어서 정한 범위는 기존 내용을 불러와 고치고, 적용하면 지우고 덮어씁니다.",
-        "주황 칸(□·[ ]·작은 네모, 폭이 같은 짧은 칸이 4개 이상 이어진 평가 척도)은 클릭하면 √ 가 그려지고, 한 번 더 클릭하면 해제됩니다.",
+        "주황 칸(□·[ ]·작은 네모)은 클릭하면 √ 가 그려지고, 한 번 더 클릭하면 해제됩니다.",
         "잘못 인식된 칸은 오른쪽 단추 → [이 칸 해제] · [체크칸↔글자 입력칸 바꾸기] · [이 쪽에서 해제·변경한 칸 되살리기]. (파일을 열어 둔 동안 유지)",
         "스캔한(그림으로 된) 쪽은 칸을 자동으로 찾지 못하므로 범위를 끌어서 입력하세요. (칸이 없는 쪽은 예전처럼 팝업창으로 입력)",
         ("소", "수정 — 손글씨 서명"),
@@ -1081,7 +1081,7 @@ def edit_plan(blk, nlines, hmode, vmode, erase, size, box, left_limit=None):
 
 
 # ───────── 날짜·생년월일·주민등록번호·전화번호 칸: 종류 판단과 자동 서식 ─────────
-KIND_NAMES = {"date": "날짜", "birth": "생년월일", "rrn": "주민번호", "phone": "연락처", "money": "금액", "text": "텍스트", "sign": "서명"}
+KIND_NAMES = {"date": "날짜", "birth": "생년월일", "rrn": "주민번호", "phone": "연락처", "money": "금액", "text": "텍스트", "sign": "서명", "check": "체크리스트"}
 KIND_LABEL_RE = (
     ("rrn", re.compile(r"주민\s*(등록)?\s*번호|외국인\s*등록\s*번호|주민번호")),
     ("birth", re.compile(r"생\s*년\s*월\s*일|생일|출생|생년")),
@@ -5822,7 +5822,7 @@ class PageTools:
         self._ffm_open_entry(p, f)
         return True
 
-    def attach_smart_input(self, ent, kind_xy, ctx_label="", initial="", hold=None, always_bar=False, on_sign=None):
+    def attach_smart_input(self, ent, kind_xy, ctx_label="", initial="", hold=None, always_bar=False, on_sign=None, on_check=None):
         """입력칸(Entry)에 입력 항목(날짜·생년월일·주민번호·연락처·금액·텍스트)별 자동 서식과 옵션 줄을 붙임.
         kind_xy=(x, y_아래): 캔버스에서 옵션 줄을 둘 자리. always_bar=True 면 항목을 못 알아봐도 옵션 줄을 보여 줌(신청서 칸).
         항목·형식 선택은 칸 이름표별로 기억. 돌려주는 객체: kind, mode(텍스트 줄바꿈/칸에 맞추기), final()=입력을 마칠 때의 글자"""
@@ -5833,7 +5833,7 @@ class PageTools:
         ctx = (ctx_label or "") + " " + (initial or "")
         st = {"kind": guess_input_kind(ctx_label, initial), "bar": None, "win": None, "sub": None,
               "mode": opts.get("mode") or "fit", "last": "", "dg": ""}
-        if saved in KIND_NAMES and saved != "sign":
+        if saved in KIND_NAMES and saved not in ("sign", "check"):
             st["kind"] = None if saved == "text" else saved
         elif saved == "none":
             st["kind"] = None
@@ -5940,11 +5940,11 @@ class PageTools:
             r1 = tk.Frame(bar, bg=bg)
             r1.pack(fill="x")
             tk.Label(r1, text="입력 항목", bg=bg, fg="#7a5b00", font=("맑은 고딕", 9, "bold")).pack(side="left", padx=(4, 3))
-            for kk in ("date", "birth", "rrn", "phone", "money", "text") + (("sign",) if on_sign else ()):
-                on = (st["kind"] or "text") == kk and kk != "sign"
+            for kk in ("date", "birth", "rrn", "phone", "money", "text") + (("sign",) if on_sign else ()) + (("check",) if on_check else ()):
+                on = (st["kind"] or "text") == kk and kk not in ("sign", "check")
                 tk.Button(r1, text=KIND_NAMES[kk], takefocus=0, font=fnt, padx=5, pady=0, bd=2 if on else 1,
                           relief="sunken" if on else "raised", bg="#ffd54f" if on else "#f4f4f4",
-                          command=(lambda kk=kk: choose(kk)) if kk != "sign" else on_sign).pack(side="left", padx=1, pady=2)
+                          command=(lambda kk=kk: choose(kk)) if kk not in ("sign", "check") else (on_sign if kk == "sign" else on_check)).pack(side="left", padx=1, pady=2)
             r2 = tk.Frame(bar, bg=bg)
             r2.pack(fill="x")
             kk = st["kind"] or "text"
@@ -5984,8 +5984,9 @@ class PageTools:
 
         def menu(ev):
             m = tk.Menu(ent, tearoff=0)
-            for k_, nm in (("date", "날짜"), ("birth", "생년월일"), ("rrn", "주민번호"), ("phone", "연락처"), ("money", "금액"), ("text", "텍스트 (자동 서식 없음)")) + ((("sign", "서명"),) if on_sign else ()):
-                m.add_command(label=("● " if (st["kind"] or "text") == k_ and k_ != "sign" else "   ") + nm, command=(lambda k_=k_: choose(k_)) if k_ != "sign" else on_sign)
+            for k_, nm in (("date", "날짜"), ("birth", "생년월일"), ("rrn", "주민번호"), ("phone", "연락처"), ("money", "금액"), ("text", "텍스트 (자동 서식 없음)")) + ((("sign", "서명"),) if on_sign else ()) + ((("check", "체크리스트"),) if on_check else ()):
+                m.add_command(label=("● " if (st["kind"] or "text") == k_ and k_ not in ("sign", "check") else "   ") + nm,
+                              command=(lambda k_=k_: choose(k_)) if k_ not in ("sign", "check") else (on_sign if k_ == "sign" else on_check))
             if hold:
                 hold(True)
                 m.bind("<Unmap>", lambda _e: self.root.after(250, lambda: hold(False)))
@@ -6021,10 +6022,28 @@ class PageTools:
                        highlightthickness=2, highlightbackground="#2b6cb0", insertbackground="#000")
         win = self.cv.create_window(x0, y0, window=ent, anchor="nw", width=max(40, int(x1 - x0)), height=max(int(y1 - y0), px + 8))
         e = {"ent": ent, "win": win, "done": False}
+        def do_check():                                   # 입력 항목 [체크리스트]: 입력창을 닫고 이 칸에 √ (이미 있으면 해제)
+            self._ffm_close_entry(commit=False)
+            page_ = self.doc[p]
+            r_ = fitz.Rect(f["rect"])
+            sz_ = max(8.0, min(14.0, min(r_.width, r_.height) * 0.7))
+            cx_, cy_ = (r_.x0 + r_.x1) / 2, (r_.y0 + r_.y1) / 2
+            mark_ = fitz.Rect(cx_ - sz_ / 2, cy_ - sz_ / 2, cx_ + sz_ / 2, cy_ + sz_ / 2)
+            self.push_undo()
+            if self.remove_check_mark(page_, mark_):
+                msg_ = "체크를 해제했습니다. (Ctrl+Z 되돌리기)"
+            else:
+                self.draw_check_mark(page_, mark_)
+                msg_ = "체크했습니다. 같은 칸을 다시 [체크리스트] 하면 해제됩니다. (Ctrl+Z 되돌리기)"
+            st["cache"].pop(p, None)
+            self.cv.delete(f"ffbox{p}")
+            self._pt_finish([p], msg_)
+            st["undo_n"] = len(self.undo)
+
         def do_sign():                                    # 입력 항목 [서명]: 입력창을 닫고 이 칸에 바로 서명판
             self._ffm_close_entry(commit=False)
             self.root.after(30, lambda: self.sign_open(p, fitz.Rect(f["rect"]), f.get("label", "")))
-        si = self.attach_smart_input(ent, (x0, y1), f.get("label", ""), f.get("initial", ""), always_bar=True, on_sign=do_sign)
+        si = self.attach_smart_input(ent, (x0, y1), f.get("label", ""), f.get("initial", ""), always_bar=True, on_sign=do_sign, on_check=do_check)
         if f.get("initial"):
             ent.insert(0, f["initial"])
             ent.select_range(0, "end")
@@ -6298,77 +6317,9 @@ class PageTools:
             if r.height < 6 or r.width < 20 or any(fitz.Rect(r.x0, r.y0 - 8, r.x1, r.y1 + 8).contains(fitz.Point((c_["rect"].x0 + c_["rect"].x1) / 2, (c_["rect"].y0 + c_["rect"].y1) / 2)) for c_ in checks) or any(fitz.Rect(r) & g["rect"] and (fitz.Rect(r) & g["rect"]).get_area() > 0.6 * r.get_area() for g in res):
                 continue
             res.append(f)
-        scale = self.detect_scale_cells(page, segs)             # 옆으로 짧은 빈 칸이 4개 이상 이어진 줄(평가 척도) = 체크칸
-        if scale:
-            res = [f for f in res if not any(fitz.Rect(s_["rect"]).contains(fitz.Point((f["rect"].x0 + f["rect"].x1) / 2, (f["rect"].y0 + f["rect"].y1) / 2))
-                                             for s_ in scale)]
-            res.extend(scale)
         res.extend(checks)
         res.sort(key=lambda f: (round(f["rect"].y0 / 4), f["rect"].x0))
         return res
-
-    def detect_scale_cells(self, page, segs=None, min_run=4):
-        """'매우 그렇다 … 매우 아니다' 같은 평가 척도: 한 줄에 폭이 비슷한 짧은 빈 칸이 min_run 개 이상 나란히 이어진 곳
-        → 칸마다 체크칸 [{"kind":"check","label","rect","mark","size"}]"""
-        segs = segs or self._pt_segs(page)
-        if segs is None:
-            return []
-        hs, _vs = segs
-        ys = []
-        for y in sorted(y for y, a, b in hs):
-            if not ys or y - ys[-1] > 1.5:
-                ys.append(y)
-        with unrotated(page):
-            words = page.get_text("words")
-            try:
-                fills = [fitz.Rect(d["rect"]) for d in page.get_drawings()
-                         if d.get("fill") and "f" in d.get("type", "") and sum(d["fill"][:3]) / 3 < 0.93 and d["rect"].get_area() > 60]
-            except Exception:
-                fills = []
-        W = page.rect.width
-        out = []
-        for ya, yb in zip(ys, ys[1:]):
-            if not 9 <= yb - ya <= 80:
-                continue
-            mid = (ya + yb) / 2
-            cells, x, guard = [], 2.0, 0
-            while x < W and guard < 60:
-                guard += 1
-                c = self.cell_rect_at(page, fitz.Point(x, mid), segs)
-                if c is None or c.x1 <= x:
-                    x += 3
-                    continue
-                if abs(c.y0 - ya) < 2.5 and abs(c.y1 - yb) < 2.5:
-                    cells.append(c)
-                x = c.x1 + 1.5
-            runs, cur = [], []
-            for c in cells:
-                ok = 12 <= c.width <= 70
-                if ok:
-                    inner = fitz.Rect(c.x0 + 1, c.y0 + 1, c.x1 - 1, c.y1 - 1)
-                    ctr = fitz.Point((c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2)
-                    ok = not any(fitz.Rect(w[:4]).intersects(inner) for w in words) and not any(ctr in f for f in fills)
-                if ok and cur and abs(c.x0 - cur[-1].x1) < 3.5:
-                    cur.append(c)
-                else:
-                    if len(cur) >= min_run:
-                        runs.append(cur)
-                    cur = [c] if ok else []
-            if len(cur) >= min_run:
-                runs.append(cur)
-            for run in runs:
-                ws = [c.width for c in run]
-                if max(ws) / min(ws) > 1.25:                     # 폭이 거의 같아야 척도 (폭이 제각각인 빈 표는 글자 입력 표)
-                    continue
-                for c in run:
-                    head = [w for w in words if c.y0 - 45 <= w[3] <= c.y0 + 1 and w[2] > c.x0 and w[0] < c.x1]
-                    head.sort(key=lambda w: -w[3])
-                    lab = head[0][4] if head else "체크"
-                    s = max(8.0, min(14.0, min(c.width, c.height) * 0.7))
-                    cx, cy = (c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2
-                    out.append({"kind": "check", "label": lab, "rect": fitz.Rect(c), "size": 10,
-                                "mark": fitz.Rect(cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2)})
-        return out
 
     def detect_checkboxes(self, page, segs=None):
         """쪽의 체크칸 → [{"kind":"check","label","rect","size"}]  ('[  ]시설현황', □ ☐, 작은 정사각형 도형)"""
@@ -9876,7 +9827,7 @@ class App(PageTools):
         "② 신청서 쪽은 PDF 위에 바로 입력\n"
         "    입력할 칸이 2개 이상 있는 쪽은 칸이 자동으로 표시됩니다.\n"
         "    파란 칸 클릭 = 그 자리에 바로 입력 (Enter/Tab = 다음 칸 · Esc = 취소)\n"
-        "    주황 칸(체크칸·평가 척도) 클릭 = √ 체크, 한 번 더 클릭 = 체크 해제\n"
+        "    주황 칸(체크칸) 클릭 = √ 체크, 한 번 더 클릭 = 체크 해제\n"
         "    칸이 없는 쪽은 아래 ③④처럼 팝업창으로 입력합니다.\n"
         "    잘못 인식된 칸: 칸을 오른쪽 클릭 → 해제 · 체크칸↔입력칸 바꾸기 · 되살리기\n"
         "\n"
