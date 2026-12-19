@@ -948,6 +948,19 @@ check(S.read_pdf_bm(_bd) == [(0, "첫 쪽"), (1, "둘째 쪽")], f"북마크 읽
 check(_bd.get_toc()[0][1] == "원래 목차", "원래 목차는 그대로")
 S.write_pdf_bm(_bd, [])
 check(S.read_pdf_bm(_bd) == [] and len(_bd.get_toc()) == 1, "북마크를 다 지우면 묶음도 사라짐")
+step("아주 큰 쪽 확대 상한 (메모리 부족·멈춤 방지)")
+check(S.safe_zoom(595, 842, 1.3) == 1.3, "보통 쪽 보통 배율은 그대로")
+check(S.safe_zoom(2384, 3370, 8.0) < 2.0, f"A0 쪽 800% 는 상한 안으로 {S.safe_zoom(2384, 3370, 8.0):.2f}")
+_big = fitz.open(); _bp = _big.new_page(width=2384, height=3370)
+_bi = S.page_photo(_bp, 8.0)
+check(_bi.width() * _bi.height() <= S.MAX_PAGE_PIXELS * 1.05, f"A0 쪽 800% 그림 크기 {_bi.width()}x{_bi.height()}")
+step("오류 기록 파일")
+S.ERROR_LOG = os.path.join(S.CONF_DIR, "error.log")
+try:
+    raise ValueError("점검용 오류")
+except ValueError:
+    S.log_error("점검")
+check("점검용 오류" in open(S.ERROR_LOG, encoding="utf-8").read(), "error.log 에 기록됨")
 step("종료")
 for t in app.tabs:
     t._dirty = False

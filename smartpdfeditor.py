@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.25"
+APP_VER = "1.1.26"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -1359,8 +1359,20 @@ def page_sizes_fast(doc):
     return out
 
 
+MAX_PAGE_PIXELS = 25_000_000     # 한 쪽 그림의 최대 화소 수 (약 5000×5000). 넘으면 메모리 부족·멈춤 → 배율을 낮춰 그림
+
+
+def safe_zoom(w, h, zoom):
+    """쪽 크기(pt) w×h 를 zoom 배로 그릴 때 화소 수가 상한을 넘으면 상한 안으로 배율을 낮춤"""
+    area = max(1.0, float(w) * float(h))
+    cap = (MAX_PAGE_PIXELS / area) ** 0.5
+    return min(zoom, cap) if cap > 0.05 else zoom
+
+
 def page_photo(page, zoom):
     """쪽 그림 → tk 그림. PNG로 압축하지 않고 PPM 그대로 넘겨 빠름"""
+    r = page.rect
+    zoom = safe_zoom(r.width, r.height, zoom)
     pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
     if pix.n != 3:
         pix = fitz.Pixmap(fitz.csRGB, pix)
@@ -7722,7 +7734,10 @@ class App(PageTools):
             except OSError:
                 self.doc = open_pdf(data, self.tab.password)   # 고친 내용은 그대로 유지
                 raise
-            self.doc = open_pdf(p, self.tab.password)
+            try:
+                self.doc = open_pdf(p, self.tab.password)
+            except Exception:
+                self.doc = open_pdf(data, self.tab.password)   # 파일은 이미 저장됨 — 다시 열기만 실패했으면 메모리의 내용으로 계속
         except Exception as ex:
             try:
                 if os.path.exists(tmp):
@@ -9033,6 +9048,12 @@ class App(PageTools):
             self._sizes_key = key
         self._memo_pages = self.find_memo_pages() if self.memo_side.get() and self.cols() == 1 else set()
         self.zoom = self.calc_zoom()          # (화면 크기를 읽느라 화면이 한 번 갱신됨 → 지우기 전에)
+        try:      # 아주 큰 쪽(도면·포스터)을 크게 확대하면 그림이 수 GB 가 되어 멈추거나 꺼짐 → 쪽 그림 상한 안으로
+            big = max((w * h for w, h in self.sizes), default=0)
+            if big > 0:
+                self.zoom = max(0.1, safe_zoom(big ** 0.5, big ** 0.5, self.zoom))
+        except (ValueError, TypeError):
+            pass
         self.cv.delete("all")
         self.imgs.clear()
         self._ph_lru.clear()
@@ -9120,7 +9141,8 @@ class App(PageTools):
         for p in list(self.imgs):
             if p not in want:
                 self._ph_lru[(p, round(self.zoom, 4))] = self.imgs[p]
-                while len(self._ph_lru) > 6:
+                while len(self._ph_lru) > 6 or (len(self._ph_lru) > 1 and
+                                                sum(i_.width() * i_.height() for i_ in self._ph_lru.values()) > 40_000_000):
                     self._ph_lru.pop(next(iter(self._ph_lru)))
                 self.cv.delete(f"img{p}")
                 self.cv.delete(f"memo{p}")
@@ -13327,6 +13349,53 @@ def _other_instance_may_exist():
         return True
 
 
+ERROR_LOG = os.path.join(CONF_DIR, "error.log")
+
+
+def log_error(where, exc_info=None):
+    """처리하지 못한 오류를 파일(error.log)에 남김 — 창 없이 실행되는 exe 는 화면에 오류가 안 보여서, 멈춤·꺼짐 원인을 찾으려면 기록이 필요"""
+    try:
+        import traceback
+        os.makedirs(CONF_DIR, exist_ok=True)
+        try:
+            if os.path.getsize(ERROR_LOG) > 300 * 1024:      # 너무 커지면 절반만 남김
+                with open(ERROR_LOG, "rb") as f:
+                    keep = f.read()[-150 * 1024:]
+                with open(ERROR_LOG, "wb") as f:
+                    f.write(keep)
+        except OSError:
+            pass
+        with open(ERROR_LOG, "a", encoding="utf-8") as f:
+            f.write(f"\n[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] v{APP_VER} {where}\n")
+            traceback.print_exception(*(exc_info or sys.exc_info()), file=f)
+    except Exception:
+        pass
+
+
+def install_crash_log(root):
+    """화면 동작(콜백)·백그라운드 작업·프로그램 전체의 처리 안 된 오류를 error.log 에 기록하고, 가능하면 계속 쓰게 함"""
+    def cb_exc(exc, val, tb):
+        log_error("화면 동작", (exc, val, tb))
+        try:
+            root.title(f"{APP} — 오류가 있었지만 계속 쓸 수 있습니다 (기록: {ERROR_LOG})")
+        except Exception:
+            pass
+    root.report_callback_exception = cb_exc
+    sys.excepthook = lambda e, v, t: log_error("프로그램", (e, v, t))
+    try:
+        threading.excepthook = lambda a: log_error("백그라운드 작업", (a.exc_type, a.exc_value, a.exc_traceback))
+    except Exception:
+        pass
+    try:       # 프로그램이 통째로 꺼지는 심각한 오류(C 라이브러리)도 기록
+        import faulthandler
+        os.makedirs(CONF_DIR, exist_ok=True)
+        global _fault_file
+        _fault_file = open(os.path.join(CONF_DIR, "crash.log"), "a")
+        faulthandler.enable(file=_fault_file)
+    except Exception:
+        pass
+
+
 def main():
     args0 = sys.argv[1:]
     if "--apply-update" in args0:
@@ -13352,6 +13421,7 @@ def main():
         if _other_instance_may_exist() and send_to_running(files):   # 이미 실행 중 → 그 창의 새 탭으로 열고 끝
             return
     root = tk.Tk()
+    install_crash_log(root)
     App(root, files, listen=not new_window)
     root.mainloop()
 
