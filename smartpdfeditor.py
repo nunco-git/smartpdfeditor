@@ -255,7 +255,7 @@ def stats_call(url, method, body):
                 json.dumps(body).encode("utf-8"), limit=4096, timeout=8)
 AD_CACHE = os.path.join(CONF_DIR, "ad_cache")            # 인터넷이 안 될 때 마지막 광고 사용
 AD_REFRESH_MS = 3 * 60 * 60 * 1000                       # 3시간마다 새로 확인
-APP_VER = "1.1.29"
+APP_VER = "1.1.30"
 APP_USER_MODEL_ID = "smartgong.smartpdfeditor"      # 작업표시줄 묶음 ID (실행 중 창과 고정한 바로가기가 같아야 아이콘이 하나로 묶임)
 
 # 스마트공 로고 (PNG, base64 내장)
@@ -6867,36 +6867,18 @@ class App(PageTools):
                                  self.set_color, "지금 색칠 색 (누르면 색상표)")
         sb = self.sign_btn = ttk.Button(self.toolbtns, text="✍ 서명", width=7, command=self.sign_start)   # 글자수정 버튼 바로 오른쪽에 나타남
         Tooltip(sb, "손글씨 서명 — 서명할 칸을 클릭하거나 끌어서 정하면 서명판이 열립니다. (서명 칸은 보라색 ✍ 로 표시되어 바로 눌러도 됩니다)")
-        ttk.Style().configure("Small.TCheckbutton", font=("맑은 고딕", 8), padding=0)
         ecf = ttk.Frame(self.opt["edit"])                     # 두 줄 체크박스: 높이를 PDF병합 등 아래 메뉴 버튼과 같게 고정 (도구를 바꿀 때 화면이 출렁이지 않게)
         ecf.pack(side="left", padx=(6, 0))
         _bg = self.tcolor("bg") or ttk.Style().lookup("TFrame", "background") or self.root.cget("bg")
-        _ck = dict(font=("맑은 고딕", 8), bg=_bg, activebackground=_bg, bd=0, highlightthickness=0, padx=0, pady=0, anchor="w")
+        _ck = dict(font=("맑은 고딕", 9), bg=_bg, activebackground=_bg, bd=0, highlightthickness=0, padx=0, pady=0, anchor="w")
         ec = tk.Checkbutton(ecf, text="기존 내용 삭제 후 입력", variable=self.edit_clear_first, **_ck)
         af = tk.Checkbutton(ecf, text="새 글자가 길면 크기조정", variable=self.autofit, **_ck)
         self.themed_checks = [ec, af]
-        ec.pack(side="top", anchor="w")
-        af.pack(side="top", anchor="w")
-        ecf.update_idletasks()
-        try:
-            _f8 = tkfont.Font(font=("맑은 고딕", 8))
-            _tw = max(_f8.measure("기존 내용 삭제 후 입력"), _f8.measure("새 글자가 길면 크기조정")) + 26
-        except Exception:
-            _tw = 0
-        ecw = max(ec.winfo_reqwidth(), af.winfo_reqwidth(), _tw) + 6
-        ec.pack_forget()
-        af.pack_forget()
-        ec.place(x=0, rely=0.0, relheight=0.5, width=ecw)
-        af.place(x=0, rely=0.5, relheight=0.5, width=ecw)
-
-        def fix_edit_row_h():
-            try:
-                self.root.update_idletasks()
-                ecf.configure(width=ecw, height=max(30, self.quick.winfo_reqheight()))
-            except tk.TclError:
-                pass
-        fix_edit_row_h()
-        self.root.after(300, fix_edit_row_h)
+        self._ecf = ecf
+        ec.place(x=0, rely=0.0, relheight=0.5, relwidth=1.0)
+        af.place(x=0, rely=0.5, relheight=0.5, relwidth=1.0)
+        self.fit_edit_row()
+        self.root.after(300, self.fit_edit_row)
         self.assign_top_styles(ecf)
         Tooltip(af, "켜면 새 글자가 원래 자리보다 길 때, 오른쪽 빈 자리를 먼저 쓰고 그래도 모자라면 글자 크기를 줄입니다. 끄면 원래 크기를 그대로 유지합니다. ([편집] 메뉴와 같은 설정)")
         Tooltip(ec, "켜면 글자를 클릭할 때마다 기존 내용이 지워진 상태로 입력창이 열려 바로 새 내용을 쓸 수 있습니다. (Enter만 누르면 지우기만, Esc = 취소)")
@@ -8471,6 +8453,7 @@ class App(PageTools):
             pass
         self.refresh_icons()
         self.ensure_tab_close(st, force_layout=True)
+        self.root.after(100, self.fit_edit_row)
         self.cv.configure(bg=self.tcolor("canvas") or "#5a5a5a")
         self.root.after(50, self.fit_toolbar)     # 글꼴 크기가 바뀌면 도구줄 다시 맞춤
         if hasattr(self, "theme_var"):
@@ -9524,6 +9507,32 @@ class App(PageTools):
             self.toolarea.pack_forget()
             self.bar2.pack_forget()
             self.toolarea.pack(in_=self.bar, side="left", padx=(6, 0))
+
+    def fit_edit_row(self):
+        """글자수정 옵션(두 줄 체크박스): 아래 메뉴 버튼 높이에 맞춰 두 줄 높이를 고정하고, 그 안에 들어가는 가장 큰 글자로 (테마 글자 크기를 따라감)"""
+        try:
+            ecf = self._ecf
+            cks = self.themed_checks
+            self.root.update_idletasks()
+            h = max(30, self.quick.winfo_reqheight())
+            fam = self.theme.get("font_family") or "맑은 고딕"
+            try:
+                want = max(7, min(20, int(self.theme.get("font_size") or 9))) + 1
+            except (TypeError, ValueError):
+                want = 10
+            use = 7
+            for sz in range(want, 6, -1):
+                f_ = tkfont.Font(font=(fam, sz))
+                if f_.metrics("linespace") <= h // 2:
+                    use = sz
+                    break
+            f_ = tkfont.Font(font=(fam, use))
+            tw = max(f_.measure("기존 내용 삭제 후 입력"), f_.measure("새 글자가 길면 크기조정")) + 28
+            for c in cks:
+                c.configure(font=(fam, use))
+            ecf.configure(width=tw, height=h)
+        except (AttributeError, tk.TclError):
+            pass
 
     def pick_tool(self, tool):
         self.mode.set(tool)
